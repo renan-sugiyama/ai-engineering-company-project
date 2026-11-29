@@ -7,13 +7,14 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 fi
 
 local_pipeline_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-if [ ! -f "$local_pipeline_root/.env.telemetry" ]; then
-  echo "Missing .env.telemetry; local telemetry database passwords are required." >&2
+if [ ! -f "$local_pipeline_root/.env.local" ]; then
+  echo "Missing .env.local; local telemetry database passwords are required." >&2
   return 1
 fi
 
 if ! local_compose_config="$(docker compose \
-  --env-file "$local_pipeline_root/.env.telemetry" \
+  --env-file "$local_pipeline_root/.env.local" \
+  --profile infrastructure \
   -f "$local_pipeline_root/docker-compose.yml" config --format json)"; then
   echo "Could not read the local PostgreSQL configuration." >&2
   return 1

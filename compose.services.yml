@@ -1,0 +1,331 @@
+x-backend: &backend
+  working_dir: /workspace
+  volumes:
+    - .:/workspace
+  environment:
+    WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
+
+x-frontend: &frontend
+  working_dir: /workspace
+  environment:
+    CHOKIDAR_USEPOLLING: ${CHOKIDAR_USEPOLLING:-true}
+    WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
+
+services:
+  qdrant:
+    profiles: [infrastructure, knowledge]
+    image: qdrant/qdrant:v1.15.1
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q ':18BD' /proc/net/tcp /proc/net/tcp6 2>/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  telemetry-postgres:
+    profiles: [infrastructure, telemetry, reporting, dashboard]
+    image: postgres:17
+    ports:
+      - "127.0.0.1:${TELEMETRY_POSTGRES_PORT:-5433}:5432"
+    environment:
+      POSTGRES_DB: telemetry
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${TELEMETRY_POSTGRES_PASSWORD:-}
+      TELEMETRY_OWNER_PASSWORD: ${TELEMETRY_OWNER_PASSWORD:-}
+      TELEMETRY_INGEST_PASSWORD: ${TELEMETRY_INGEST_PASSWORD:-}
+    volumes:
+      - telemetry_postgres_data:/var/lib/postgresql/data
+      - ./services/telemetry-api/migrations:/migrations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d telemetry"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  database-init:
+    profiles: [telemetry, reporting, dashboard]
+    image: postgres:17
+    command: ["sh", "/workspace/infra/docker/init-database.sh"]
+    environment:
+      POSTGRES_PASSWORD: ${TELEMETRY_POSTGRES_PASSWORD:-}
+      TELEMETRY_OWNER_PASSWORD: ${TELEMETRY_OWNER_PASSWORD:-}
+      TELEMETRY_INGEST_PASSWORD: ${TELEMETRY_INGEST_PASSWORD:-}
+    volumes:
+      - ./infra/docker/init-database.sh:/workspace/infra/docker/init-database.sh:ro
+      - ./services/telemetry-api/migrations:/workspace/services/telemetry-api/migrations:ro
+      - ./data/pipelines/reporting_schema.sql:/workspace/data/pipelines/reporting_schema.sql:ro
+    depends_on:
+      telemetry-postgres:
+        condition: service_healthy
+
+  telemetry-api:
+    <<: *backend
+    profiles: [telemetry, dashboard]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: services/telemetry-api/requirements.txt
+    entrypoint: ["sh", "infra/docker/start-database-api.sh"]
+    command: ["uvicorn", "app.main:app", "--app-dir", "services/telemetry-api", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "services/telemetry-api"]
+    environment:
+      WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
+      TELEMETRY_INGEST_PASSWORD: ${TELEMETRY_INGEST_PASSWORD:-}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+
+  inventory-api:
+    <<: *backend
+    profiles: [inventory]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: services/inventory-api/requirements.txt
+    command: ["uvicorn", "app.main:app", "--app-dir", "services/inventory-api", "--host", "0.0.0.0", "--port", "8001", "--reload", "--reload-dir", "services/inventory-api"]
+    environment:
+      WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
+      INVENTORY_DATABASE_PATH: /data/inventory.db
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - .:/workspace
+      - inventory_data:/data
+
+  inventory-manager:
+    <<: *frontend
+    profiles: [inventory]
+    build:
+      context: .
+      dockerfile: infra/docker/frontend.Dockerfile
+      args:
+        APP_DIR: uis/backoffice/inventory-manager
+    entrypoint: ["sh", "infra/docker/start-frontend.sh", "uis/backoffice/inventory-manager"]
+    command: ["npm", "--prefix", "uis/backoffice/inventory-manager", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
+    environment:
+      CHOKIDAR_USEPOLLING: ${CHOKIDAR_USEPOLLING:-true}
+      WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
+      NEXT_PUBLIC_TELEMETRY_ENDPOINT: ${NEXT_PUBLIC_TELEMETRY_ENDPOINT:-}
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - .:/workspace
+      - inventory_node_modules:/workspace/uis/backoffice/inventory-manager/node_modules
+    depends_on:
+      - inventory-api
+
+  dashboard-api:
+    <<: *backend
+    profiles: [dashboard, aggregator]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: services/dashboard-aggregator-api/requirements.txt
+    command: ["uvicorn", "main:app", "--app-dir", "services/dashboard-aggregator-api", "--host", "0.0.0.0", "--port", "8002", "--reload", "--reload-dir", "services/dashboard-aggregator-api"]
+    ports:
+      - "127.0.0.1:8002:8002"
+
+  auth-api:
+    <<: *backend
+    profiles: [auth, reporting, dashboard]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: services/auth-api/requirements.txt
+    command: ["uvicorn", "app.main:app", "--app-dir", "services/auth-api", "--host", "0.0.0.0", "--port", "8003", "--reload", "--reload-dir", "services/auth-api"]
+    environment:
+      WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
+      AUTH_DATABASE_PATH: /data/auth.sqlite3
+    ports:
+      - "127.0.0.1:8003:8003"
+    volumes:
+      - .:/workspace
+      - auth_data:/data
+
+  incident-api:
+    <<: *backend
+    profiles: [incident]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: services/incident-api/requirements.txt
+    command: ["uvicorn", "app.main:app", "--app-dir", "services/incident-api", "--host", "0.0.0.0", "--port", "8004", "--reload", "--reload-dir", "services/incident-api"]
+    environment:
+      WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
+      INCIDENT_DB_PATH: /data/incidents.db
+    ports:
+      - "127.0.0.1:8004:8004"
+    volumes:
+      - .:/workspace
+      - incident_data:/data
+
+  incident-manager:
+    <<: *frontend
+    profiles: [incident]
+    build:
+      context: .
+      dockerfile: infra/docker/frontend.Dockerfile
+      args:
+        APP_DIR: uis/backoffice/incident-manager
+    entrypoint: ["sh", "infra/docker/start-frontend.sh", "uis/backoffice/incident-manager"]
+    command: ["npm", "--prefix", "uis/backoffice/incident-manager", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5174"]
+    ports:
+      - "127.0.0.1:5174:5174"
+    volumes:
+      - .:/workspace
+      - incident_node_modules:/workspace/uis/backoffice/incident-manager/node_modules
+    depends_on:
+      - incident-api
+
+  reporting-api:
+    <<: *backend
+    profiles: [reporting, dashboard]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: services/reporting/requirements.txt
+    entrypoint: ["sh", "infra/docker/start-database-api.sh"]
+    command: ["uvicorn", "services.reporting.app.asgi:app", "--host", "0.0.0.0", "--port", "8005", "--reload", "--reload-dir", "services/reporting", "--reload-dir", "data/pipelines"]
+    environment:
+      WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
+      TELEMETRY_OWNER_PASSWORD: ${TELEMETRY_OWNER_PASSWORD:-}
+      TELEMETRY_INGEST_PASSWORD: ${TELEMETRY_INGEST_PASSWORD:-}
+      AUTH_API_URL: http://auth-api:8003
+      REPORTING_OPERATOR_USER_IDS: ${REPORTING_OPERATOR_USER_IDS:-}
+    ports:
+      - "127.0.0.1:8005:8005"
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+      auth-api:
+        condition: service_started
+
+  knowledge-init:
+    <<: *backend
+    profiles: [knowledge]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: infra/docker/knowledge-requirements.txt
+    command: ["python", "-c", "from data.process.rag import COLLECTION_NAME, get_qdrant_client, setup; client = get_qdrant_client(); print('Knowledge collection already exists' if client.collection_exists(COLLECTION_NAME) else setup())"]
+    environment:
+      QDRANT_URL: http://qdrant:6333
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+  knowledge-api:
+    <<: *backend
+    profiles: [knowledge]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: infra/docker/knowledge-requirements.txt
+    command: ["uvicorn", "main:app", "--app-dir", "services/knowledge-api", "--host", "0.0.0.0", "--port", "8006", "--reload", "--reload-dir", "services/knowledge-api", "--reload-dir", "data"]
+    environment:
+      WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
+      PYTHONPATH: /workspace
+      QDRANT_URL: http://qdrant:6333
+    ports:
+      - "127.0.0.1:8006:8006"
+    depends_on:
+      knowledge-init:
+        condition: service_completed_successfully
+
+  knowledge-assistant:
+    <<: *frontend
+    profiles: [knowledge]
+    build:
+      context: .
+      dockerfile: infra/docker/frontend.Dockerfile
+      args:
+        APP_DIR: uis/backoffice/knowledge-assistant
+    entrypoint: ["sh", "infra/docker/start-frontend.sh", "uis/backoffice/knowledge-assistant"]
+    command: ["npm", "--prefix", "uis/backoffice/knowledge-assistant", "run", "dev"]
+    environment:
+      CHOKIDAR_USEPOLLING: ${CHOKIDAR_USEPOLLING:-true}
+      WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
+      NEXT_PUBLIC_KNOWLEDGE_API_URL: http://localhost:8006
+    ports:
+      - "127.0.0.1:3002:3002"
+    volumes:
+      - .:/workspace
+      - knowledge_node_modules:/workspace/uis/backoffice/knowledge-assistant/node_modules
+      - knowledge_next:/workspace/uis/backoffice/knowledge-assistant/.next
+    depends_on:
+      - knowledge-api
+
+  website:
+    <<: *frontend
+    profiles: [website]
+    build:
+      context: .
+      dockerfile: infra/docker/frontend.Dockerfile
+      args:
+        APP_DIR: uis/website
+    entrypoint: ["sh", "infra/docker/start-frontend.sh", "uis/website"]
+    command: ["npm", "--prefix", "uis/website", "run", "dev"]
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - .:/workspace
+      - website_node_modules:/workspace/uis/website/node_modules
+      - website_next:/workspace/uis/website/.next
+
+  dashboard:
+    <<: *frontend
+    profiles: [dashboard]
+    build:
+      context: .
+      dockerfile: infra/docker/frontend.Dockerfile
+      args:
+        APP_DIR: uis/backoffice/dashboard
+    entrypoint: ["sh", "infra/docker/start-frontend.sh", "uis/backoffice/dashboard"]
+    command: ["npm", "--prefix", "uis/backoffice/dashboard", "run", "dev"]
+    environment:
+      CHOKIDAR_USEPOLLING: ${CHOKIDAR_USEPOLLING:-true}
+      WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
+      NEXT_PUBLIC_TELEMETRY_ENDPOINT: ${NEXT_PUBLIC_TELEMETRY_ENDPOINT:-}
+      DASHBOARD_API_URL: http://dashboard-api:8002
+      AUTH_API_URL: http://auth-api:8003
+      REPORTING_API_URL: http://reporting-api:8005
+      TELEMETRY_API_URL: http://telemetry-api:8000
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - .:/workspace
+      - dashboard_node_modules:/workspace/uis/backoffice/dashboard/node_modules
+      - dashboard_next:/workspace/uis/backoffice/dashboard/.next
+    depends_on:
+      - dashboard-api
+      - auth-api
+      - reporting-api
+      - telemetry-api
+
+volumes:
+  qdrant_storage:
+  telemetry_postgres_data:
+  incident_data:
+  inventory_data:
+  auth_data:
+  incident_node_modules:
+  inventory_node_modules:
+  website_node_modules:
+  dashboard_node_modules:
+  knowledge_node_modules:
+  website_next:
+  dashboard_next:
+  knowledge_next:
