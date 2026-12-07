@@ -239,6 +239,8 @@ services:
       WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
       PYTHONPATH: /workspace
       QDRANT_URL: http://qdrant:6333
+      INCIDENT_API_BASE_URL: ${INCIDENT_API_BASE_URL:-http://incident-api:8004}
+      INCIDENT_API_USER: ${INCIDENT_API_USER:-local-user}
     ports:
       - "127.0.0.1:8006:8006"
     depends_on:

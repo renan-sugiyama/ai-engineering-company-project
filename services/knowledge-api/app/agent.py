@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Literal, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -9,16 +10,44 @@ from langgraph.graph.state import CompiledStateGraph
 
 from data.pipelines.rag import DEFAULT_K, DEFAULT_MIN_SCORE, generate_answer, retrieve
 
+from .external_tools import IncidentLookupResult, lookup_incident
+
 logger = logging.getLogger(__name__)
 
 NO_CONTEXT_ANSWER = "Nexova's knowledge base does not contain enough relevant information to answer that question."
 PUBLIC_AGENT_ERROR = "The knowledge agent could not complete the request."
+INCIDENT_UNAVAILABLE_ANSWER = "I couldn't confirm the status of incident {incident_id} right now."
+INCIDENT_NOT_FOUND_ANSWER = "I couldn't find incident {incident_id} in the incident manager, so I can't confirm its status."
+
+_INCIDENT_CUE = re.compile(r"\b(ticket|incident|case)\b", re.IGNORECASE)
+_INCIDENT_DETAIL_CUE = re.compile(
+    r"\b(status|state|details?|priority|severity|owner|assigned|channel|category|type)\b",
+    re.IGNORECASE,
+)
+_INCIDENT_UUID = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
+_INCIDENT_NUMBER = re.compile(
+    r"\b(?:ticket|incident|case)\s*(?:id|number|#)?\s*#?\s*(\d+)\b",
+    re.IGNORECASE,
+)
+_KNOWLEDGE_CUE = re.compile(
+    r"\b(nexova|company|service|pricing|price|fee|cost|discount|policy|procedure|"
+    r"process|hire|hiring|recruit(?:ing|ment)?|candidate|training|support|client|"
+    r"payment|contract|guarantee|knowledge base|headhunt(?:ing)?|executive|objection)\b",
+    re.IGNORECASE,
+)
 
 
 class AgentState(TypedDict):
     run_id: str
     question: str
     context: list[dict[str, Any]]
+    route: Literal["rag", "incident", "both", "none"]
+    sources: list[str]
+    incident_id: str | None
+    incident_result: IncidentLookupResult | None
     answer: str | None
     error: str | None
     status: str
@@ -32,11 +61,52 @@ def receive_question_node(state: AgentState) -> dict[str, Any]:
             "status": "invalid_question",
             "error": "Question must not be blank",
         }
-    return {"question": question, "status": "received", "error": None}
+    route, incident_id = classify_question(question)
+    sources = {
+        "rag": ["rag"],
+        "incident": ["incident"],
+        "both": ["rag", "incident"],
+        "none": [],
+    }[route]
+    return {
+        "question": question,
+        "route": route,
+        "sources": sources,
+        "incident_id": incident_id,
+        "incident_result": None,
+        "status": "received",
+        "error": None,
+    }
 
 
-def route_after_receiving(state: AgentState) -> Literal["invalid", "retrieve"]:
-    return "invalid" if state["status"] == "invalid_question" else "retrieve"
+def classify_question(question: str) -> tuple[Literal["rag", "incident", "both", "none"], str | None]:
+    uuid_match = _INCIDENT_UUID.search(question)
+    number_match = _INCIDENT_NUMBER.search(question)
+    incident_id = (
+        uuid_match.group(0)
+        if uuid_match
+        else number_match.group(1) if number_match else None
+    )
+    incident_intent = bool(incident_id) or bool(
+        _INCIDENT_CUE.search(question) and _INCIDENT_DETAIL_CUE.search(question)
+    )
+    rag_intent = bool(_KNOWLEDGE_CUE.search(question))
+
+    if incident_intent and rag_intent:
+        return "both", incident_id
+    if incident_intent:
+        return "incident", incident_id
+    if rag_intent:
+        return "rag", None
+    return "none", None
+
+
+def route_after_receiving(
+    state: AgentState,
+) -> Literal["invalid", "rag", "incident", "both", "none"]:
+    if state["status"] == "invalid_question":
+        return "invalid"
+    return state["route"]
 
 
 def retrieve_context_node(state: AgentState) -> dict[str, Any]:
@@ -56,21 +126,118 @@ def retrieve_context_node(state: AgentState) -> dict[str, Any]:
 
 def route_after_retrieval(
     state: AgentState,
-) -> Literal["error", "no_context", "generate"]:
+) -> Literal["error", "incident", "no_context", "generate"]:
     if state["status"] == "error":
         return "error"
+    if state["route"] == "both":
+        return "incident"
     return "generate" if state["context"] else "no_context"
 
 
+def lookup_incident_node(state: AgentState) -> dict[str, Any]:
+    incident_id = state["incident_id"] or ""
+    result = lookup_incident(incident_id)
+    return {
+        "incident_result": result,
+        "status": f"incident_{result['outcome']}",
+        "error": result["error_kind"],
+    }
+
+
+def route_after_incident_lookup(
+    state: AgentState,
+) -> Literal["generate", "fallback"]:
+    result = state["incident_result"]
+    if result and result["outcome"] == "found":
+        return "generate"
+    if state["route"] == "both" and state["context"]:
+        return "generate"
+    return "fallback"
+
+
+def format_incident_result(incident: dict[str, Any]) -> str:
+    fields = (
+        ("Incident", "id"),
+        ("Title", "title"),
+        ("Status", "status"),
+        ("Category", "type"),
+        ("Channel", "channel"),
+        ("Severity", "severity"),
+        ("Responsible area", "responsible_area"),
+        ("Last updated", "updated_at"),
+        ("SLA target", "sla_target_at"),
+    )
+    details = [
+        f"{label}: {incident[key]}"
+        for label, key in fields
+        if incident.get(key) is not None
+    ]
+    return "Live incident manager result:\n" + "\n".join(details)
+
+
 def generate_answer_node(state: AgentState) -> dict[str, Any]:
+    answer_parts: list[str] = []
     try:
-        answer = generate_answer(state["question"], state["context"])
+        if state["context"]:
+            if state["route"] == "both":
+                knowledge_question = (
+                    "Answer only the stable company policy or procedure part of this "
+                    "question using the retrieved context. Do not state or infer any "
+                    f"live incident details. Question: {state['question']}"
+                )
+            else:
+                knowledge_question = state["question"]
+            answer_parts.append(generate_answer(knowledge_question, state["context"]))
     except Exception:
         logger.exception(
             "Support-agent generation failed for run_id=%s", state["run_id"]
         )
+        incident_result = state["incident_result"]
+        if incident_result and incident_result["outcome"] == "found":
+            return {
+                "answer": format_incident_result(incident_result["incident"] or {}),
+                "status": "answered_fallback",
+                "error": "generation_failed",
+            }
         return {"status": "error", "error": "Generation failed"}
-    return {"answer": answer, "status": "answered", "error": None}
+
+    incident_result = state["incident_result"]
+    if state["route"] == "both" and not state["context"]:
+        answer_parts.append(NO_CONTEXT_ANSWER)
+    if incident_result and incident_result["outcome"] == "found":
+        answer_parts.append(format_incident_result(incident_result["incident"] or {}))
+    elif state["route"] == "both":
+        answer_parts.append(_incident_failure_message(state))
+
+    if not answer_parts:
+        return {
+            "answer": NO_CONTEXT_ANSWER,
+            "status": "answered_no_context",
+            "error": None,
+        }
+    return {"answer": "\n\n".join(answer_parts), "status": "answered", "error": None}
+
+
+def _incident_failure_message(state: AgentState) -> str:
+    incident_id = state["incident_id"] or "requested incident"
+    result = state["incident_result"]
+    if result and result["outcome"] == "missing_identifier":
+        return "Please provide the incident ID so I can check its current status."
+    if result and result["outcome"] == "not_found":
+        return INCIDENT_NOT_FOUND_ANSWER.format(incident_id=incident_id)
+    return INCIDENT_UNAVAILABLE_ANSWER.format(incident_id=incident_id)
+
+
+def incident_fallback_answer_node(state: AgentState) -> dict[str, Any]:
+    result = state["incident_result"]
+    message = _incident_failure_message(state)
+    if state["route"] == "both" and not state["context"]:
+        message = f"{NO_CONTEXT_ANSWER} {message}"
+    return {
+        "answer": message,
+        "status": "answered_fallback",
+        "error": result["error_kind"] if result else "unavailable",
+    }
 
 
 def no_context_answer_node(_state: AgentState) -> dict[str, Any]:
@@ -87,26 +254,44 @@ def create_support_agent(
     graph = StateGraph(AgentState)
     graph.add_node("receive_question_node", receive_question_node)
     graph.add_node("retrieve_context_node", retrieve_context_node)
+    graph.add_node("lookup_incident_node", lookup_incident_node)
     graph.add_node("generate_answer_node", generate_answer_node)
     graph.add_node("no_context_answer_node", no_context_answer_node)
+    graph.add_node("incident_fallback_answer_node", incident_fallback_answer_node)
     graph.add_node("error_node", error_node)
     graph.add_edge(START, "receive_question_node")
     graph.add_conditional_edges(
         "receive_question_node",
         route_after_receiving,
-        {"invalid": END, "retrieve": "retrieve_context_node"},
+        {
+            "invalid": END,
+            "rag": "retrieve_context_node",
+            "incident": "lookup_incident_node",
+            "both": "retrieve_context_node",
+            "none": "no_context_answer_node",
+        },
     )
     graph.add_conditional_edges(
         "retrieve_context_node",
         route_after_retrieval,
         {
             "error": "error_node",
+            "incident": "lookup_incident_node",
             "no_context": "no_context_answer_node",
             "generate": "generate_answer_node",
         },
     )
+    graph.add_conditional_edges(
+        "lookup_incident_node",
+        route_after_incident_lookup,
+        {
+            "generate": "generate_answer_node",
+            "fallback": "incident_fallback_answer_node",
+        },
+    )
     graph.add_edge("generate_answer_node", END)
     graph.add_edge("no_context_answer_node", END)
+    graph.add_edge("incident_fallback_answer_node", END)
     graph.add_edge("error_node", END)
     try:
         return graph.compile(checkpointer=checkpointer)
