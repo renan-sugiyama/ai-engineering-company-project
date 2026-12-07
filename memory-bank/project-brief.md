@@ -74,8 +74,8 @@ The implementation is expanding from a single incident workflow into a broader i
 - a public Nexova company website
 - grounded sales knowledge assistance for service lines, pricing, delivery, hiring, and objection handling
 
-The knowledge assistant is built around the approved company knowledge base and must remain grounded. It must not invent fees, guarantees, delivery commitments, discount authority, or payment terms. The current RAG behavior is a prerequisite for the planned LangGraph support-agent migration.
+The knowledge assistant is built around the approved company knowledge base and must remain grounded. It must not invent fees, guarantees, delivery commitments, discount authority, or payment terms. The LangGraph support agent is implemented as a separate API route alongside the existing direct RAG endpoint; the current UI still uses the direct RAG route until explicitly migrated.
 
 ## Strategic AI objective
 
-AI is an operational capability rather than a separate demo. The intended direction is to reuse verified retrieval and generation boundaries, add explicit agent state and routing, and make every agent run traceable and evaluable. Until LangGraph is implemented, the existing knowledge API is a direct retrieve-plus-generation RAG flow.
+AI is an operational capability rather than a separate demo. The knowledge service reuses verified retrieval and generation boundaries in both its direct RAG route and its explicit LangGraph agent route. Agent state, routing, SQLite checkpoints, queryable traces, and deterministic evals are implemented; the existing UI remains on the direct RAG route for now.

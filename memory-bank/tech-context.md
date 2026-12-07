@@ -88,11 +88,16 @@ The implemented knowledge slice uses:
 - `data/process/rag.py` for collection setup, embedding, and Qdrant access
 - `data/pipelines/rag.py` for `retrieve()`, `generate_answer()`, and `query()`
 - `services/knowledge-api/main.py` for `POST /knowledge/query`
+- `services/knowledge-api/app/agent.py` and `app/runtime.py` for the compiled LangGraph support agent and run tracing
 - Qdrant for vector retrieval
 - an OpenAI-compatible generation API configured through `GENERATION_MODEL`, `GENERATION_API_KEY`, and `GENERATION_BASE_URL`
 - `uis/backoffice/knowledge-assistant` for a Next.js 16 sales knowledge UI
 
-LangGraph is not yet a dependency or implementation in this branch. The active migration plan requires a compiled graph, explicit state and routing, checkpoints, persistent run traces, a `POST /agent/query` endpoint, and trace-based evals. The existing RAG functions must be reused rather than rewritten or collapsed inside the agent graph.
+The knowledge API retains `POST /knowledge/query` and adds `POST /agent/query`, `GET /agent/runs`, and `GET /agent/runs/{run_id}`. The compiled LangGraph graph uses explicit minimal state and conditional routing and calls the existing `retrieve()` and `generate_answer()` functions rather than duplicating RAG logic. The knowledge-assistant UI still posts to `/knowledge/query`; it has not yet been migrated to the agent route.
+
+LangGraph and `langgraph-checkpoint-sqlite` are declared in `pyproject.toml` and `infra/docker/knowledge-requirements.txt`, the dependency file used to build the knowledge API image. LangGraph checkpoints and agent trace/event tables share one SQLite database. `KNOWLEDGE_AGENT_DB_PATH` can override the default `$XDG_DATA_HOME/nexova-knowledge-api/agent_runs.db` (or `$HOME/.local/share/nexova-knowledge-api/agent_runs.db`). The Compose service does not currently mount this path as a persistent volume, so the file survives process restarts but can be lost when its container is removed and recreated.
+
+Ten deterministic agent evals cover routing, grounding boundaries, checkpoint inspection and reopen persistence, trace retrieval, and the FastAPI contract. A live Docker check returned HTTP 200 from both query routes, but live agent retrieval did not return the objection-handling chunk needed to answer the discount-approval policy; the agent correctly withheld that unsupported fact.
 
 The project is also designed to support future reusable agent capabilities in `skills/`, external integrations in `mcps/`, and workflow orchestration in `workflows/`.
 
@@ -118,13 +123,15 @@ Implemented capabilities:
 - API contract tests and frontend typecheck/build scripts
 - RAG retrieval and generation functions with unit coverage
 - Knowledge FastAPI service and Next.js knowledge assistant
+- Compiled LangGraph support agent with conditional routing and reuse of the RAG functions
+- SQLite agent checkpoints, queryable traces, and deterministic eval coverage
 - Docker Compose profiles for knowledge, incident, inventory, telemetry, reporting, dashboard, auth, and website services
 
 Still outside the current implementation:
 
-- compiled LangGraph support agent and agent endpoint
-- persistent agent checkpoints and queryable run traces
-- trace-based support-agent eval suite
+- wiring the knowledge-assistant UI to `/agent/query` if that is the desired product behavior
+- durable Docker persistence for the agent SQLite database across container recreation
+- improving and validating live retrieval of the discount-approval policy chunk
 - production identity, deployment hardening, and complete end-to-end test coverage
 
 ### Local commands

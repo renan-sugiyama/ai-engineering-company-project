@@ -2,7 +2,7 @@
 
 ## Repository status
 
-The repository is a monorepo for Nexova Solutions with multiple implemented service slices. The active branch is `feature/langgraph-agent-base`; it contains a migration plan and has no LangGraph implementation changes yet. The worktree has one unrelated untracked file: `langgraph-agent-base.md`.
+The repository is a monorepo for Nexova Solutions with multiple implemented service slices. The active branch is `feature/langgraph-external-tools`. The LangGraph support-agent implementation is present. The worktree also has the untracked root file `langgraph-external-tools.md`; preserve it as user work.
 
 Recent merged work has added multi-service Compose orchestration and the knowledge/RAG slice in addition to incident management.
 
@@ -27,7 +27,11 @@ Recent merged work has added multi-service Compose orchestration and the knowled
 - `uis/backoffice/dashboard/`: Next.js 16 static operations dashboard using the App Router, React 19, and TypeScript; it is separate from the API-connected incident manager.
 - `uis/backoffice/inventory-manager/`: existing standalone Vite React application for inventory item management.
 - `packages/shared/`: TypeScript incident and catalog contracts with a typecheck test.
-- `services/knowledge-api/`: FastAPI RAG endpoint for grounded company knowledge.
+- `services/knowledge-api/`: FastAPI RAG and LangGraph agent API.
+  - `main.py`: existing `POST /knowledge/query`, agent `POST /agent/query`, and trace inspection routes.
+  - `app/agent.py`: minimal graph state, receive/retrieve/generate/no-context/error nodes, conditional routing, and graph compilation.
+  - `app/runtime.py`: SQLite run/event trace store and graph streaming/checkpoint runner.
+- `infra/docker/knowledge-requirements.txt`: Docker image dependencies, including LangGraph and its SQLite checkpointer.
 - `uis/backoffice/knowledge-assistant/`: Next.js 16 knowledge assistant UI.
 - `data/pipelines/rag.py` and `data/process/rag.py`: RAG retrieval, generation, embedding, and Qdrant setup.
 - `docs/`: approved catalog documentation, company knowledge, and layer guidance.
@@ -52,6 +56,10 @@ applications and remain exceptions.
 - SQLite persistence with schema and catalog migrations.
 - Header-based local backoffice authentication using `X-Backoffice-User`.
 - React back office with protected API calls, cache invalidation, responsive operational layout, and local UI state.
+- Compiled LangGraph support agent that reuses the established RAG retrieval/generation functions.
+- SQLite-backed graph checkpoints and queryable per-run traces, with inspection routes for one or recent runs.
+- Ten deterministic support-agent evals covering routing, retrieved-context handoff, policy grounding, API safety, and checkpoint persistence.
+- The Next.js knowledge assistant UI still calls `POST /knowledge/query`; it does not currently invoke the LangGraph agent.
 
 ## Local validation and run commands
 
@@ -62,23 +70,28 @@ applications and remain exceptions.
 - Public website: from `uis/website`, run `npm install`, `npm run dev`, `npm run typecheck`, `npm run build`, and `npm run start`.
 - Operations dashboard: from `uis/backoffice/dashboard`, run `npm install`, `npm run dev`, `npm run typecheck`, `npm run build`, and `npm run start` (port `4173`).
 - The incident-manager UI expects the API at its local Vite development server and sends `X-Backoffice-User: local-user` by default.
+- Knowledge/RAG/agent tests: `PYTHONPATH=. uv run pytest tests/pipelines/test_support_agent_evals.py tests/pipelines/test_rag.py -q` from the repository root.
+- Rebuild the knowledge API image after changing its dependencies with `docker compose --profile knowledge up -d --build knowledge-api`.
 
 ## Remaining gaps
 
-- LangGraph dependency, graph module, compiled nodes, routing, and `POST /agent/query` are not implemented.
-- Agent checkpointing and persistent/queryable run traces are not implemented.
-- Support-agent trace eval tests are not implemented.
+- The full `tests/pipelines` suite cannot collect until the existing `test_pipeline.py` Prefect dependency is installed/declared; all other pipeline tests pass when that module is excluded.
+- The default agent SQLite path is inside the knowledge API container and is not mounted as a Compose volume; container recreation can discard checkpoints and traces. Configure `KNOWLEDGE_AGENT_DB_PATH` to a mounted persistent path for durable container storage.
+- Live retrieval did not return the objection-handling chunk for discount approval in a traced pricing question; the agent withheld the approval authority rather than hallucinating it. Improve and revalidate live retrieval.
+- The knowledge-assistant UI still calls `POST /knowledge/query`; migrating it to `POST /agent/query` remains a separate product decision.
 - Docker Compose exists, but complete production deployment and environment hardening remain outstanding.
 - No production identity provider; local authentication depends on a seeded SQLite user.
 - Phase 5 pilot validation is still pending with the Customer Support (outsourced service) team; local metrics use the approved Critical-only 24-hour elapsed-time SLA.
-- MCP servers and workflow automation remain largely future work. RAG retrieval and the knowledge UI are implemented, with LangGraph migration as the next AI milestone.
-- Test coverage includes incident API contracts, shared TypeScript types, and RAG pipeline unit tests. Comprehensive API persistence, UI workflow, agent routing, trace, and live-generation tests remain to be added.
+- MCP servers and workflow automation remain largely future work. RAG retrieval, the knowledge UI, and a separately invokable LangGraph agent are implemented.
+- Test coverage includes incident API contracts, shared TypeScript types, RAG tests, and support-agent route/trace/checkpoint evals. Broader service persistence and UI end-to-end coverage remain outstanding.
 
 ## Overall assessment
 
-The project has moved beyond initial scaffolding. Incident management, inventory, reporting, auth, dashboard, public website, Docker orchestration, RAG retrieval/generation, and a knowledge assistant are present. The next high-priority milestone is migrating the existing RAG flow to an explicit, checkpointed, traced LangGraph agent and verifying it through focused evals. Production hardening, broader tests, deployment, and additional AI capabilities remain outstanding.
+The project has moved beyond initial scaffolding. Incident management, inventory, reporting, auth, dashboard, public website, Docker orchestration, RAG retrieval/generation, the knowledge assistant, and a checkpointed/traced LangGraph support agent are present. The agent route is separate from the UI's current direct-RAG route. Next priorities include durable container storage, live retrieval validation for policy questions, resolving the missing Prefect test dependency, production hardening, broader testing, and additional AI capabilities.
 
 ## Latest validation baseline
 
-- `PYTHONPATH=. uv run pytest tests/pipelines/test_rag.py -q`: 5 RAG tests pass.
-- `uv run pytest tests/pipelines/test_rag.py -q` without an explicit `PYTHONPATH`: fails collection because `pytest.ini` currently sets `pythonpath = services/incident-api`, so it does not expose the root `data` package in that invocation.
+- `PYTHONPATH=. uv run pytest tests/pipelines/test_support_agent_evals.py tests/pipelines/test_rag.py -q`: 15 passed.
+- `PYTHONPATH=. uv run pytest tests/pipelines --ignore=tests/pipelines/test_pipeline.py -q`: 37 passed; full pipeline collection is blocked by missing `prefect` in `tests/pipelines/test_pipeline.py`.
+- `uv run python -m compileall -q services/knowledge-api data/pipelines tests/pipelines`, `uv lock --check`, and `git diff --check`: passed.
+- Docker knowledge API rebuilt with its LangGraph dependencies. `/health`, `/knowledge/query`, `/agent/query`, and trace retrieval returned HTTP 200; live pricing/discount retrieval omitted the approval chunk, and the agent withheld that fact.
