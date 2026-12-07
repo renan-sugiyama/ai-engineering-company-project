@@ -15,6 +15,19 @@ from .agent import PUBLIC_AGENT_ERROR, AgentState
 logger = logging.getLogger(__name__)
 
 
+def _trace_snapshot(state: AgentState) -> AgentState:
+    snapshot = copy.deepcopy(state)
+    result = snapshot.get("incident_result")
+    if result and isinstance(result.get("incident"), dict):
+        incident = result["incident"]
+        result["incident"] = {
+            key: incident[key]
+            for key in ("id", "status")
+            if key in incident
+        }
+    return snapshot
+
+
 class AgentTraceStore:
     def __init__(self, database_path: str | Path):
         self.database_path = str(database_path)
@@ -128,6 +141,10 @@ class AgentRunner:
             "run_id": run_id,
             "question": question,
             "context": [],
+            "route": "none",
+            "sources": [],
+            "incident_id": None,
+            "incident_result": None,
             "answer": None,
             "error": None,
             "status": "started",
@@ -144,7 +161,7 @@ class AgentRunner:
                         {
                             "node": node,
                             "occurred_at": datetime.now(UTC).isoformat(),
-                            "state": copy.deepcopy(state),
+                            "state": _trace_snapshot(state),
                         }
                     )
             checkpoint = self.graph.get_state(config)
@@ -156,7 +173,7 @@ class AgentRunner:
             {
                 "node": "END",
                 "occurred_at": datetime.now(UTC).isoformat(),
-                "state": copy.deepcopy(state),
+                "state": _trace_snapshot(state),
             }
         )
         completed_at = datetime.now(UTC).isoformat()
@@ -166,7 +183,8 @@ class AgentRunner:
             "status": state["status"],
             "answer": state["answer"],
             "error": state["error"],
-            "success": state["status"] in {"answered", "answered_no_context"},
+            "success": state["status"]
+            in {"answered", "answered_no_context", "answered_fallback"},
             "started_at": started_at,
             "completed_at": completed_at,
             "events": events,
