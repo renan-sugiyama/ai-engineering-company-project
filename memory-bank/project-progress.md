@@ -2,7 +2,9 @@
 
 ## Repository status
 
-The repository is a monorepo for Nexova Solutions with a working incident-management slice committed in `606122f` (`backoffice: incident manager`). The implementation covers the shared contracts, centralized API, SQLite persistence, and React back office for the Customer Support (outsourced service) operation.
+The repository is a monorepo for Nexova Solutions with multiple implemented service slices. The active branch is `feature/langgraph-agent-base`; it contains a migration plan and has no LangGraph implementation changes yet. The worktree has one unrelated untracked file: `langgraph-agent-base.md`.
+
+Recent merged work has added multi-service Compose orchestration and the knowledge/RAG slice in addition to incident management.
 
 ## Current file structure
 
@@ -25,7 +27,10 @@ The repository is a monorepo for Nexova Solutions with a working incident-manage
 - `uis/backoffice/dashboard/`: Next.js 16 static operations dashboard using the App Router, React 19, and TypeScript; it is separate from the API-connected incident manager.
 - `uis/backoffice/inventory-manager/`: existing standalone Vite React application for inventory item management.
 - `packages/shared/`: TypeScript incident and catalog contracts with a typecheck test.
-- `docs/`: approved catalog documentation and layer guidance.
+- `services/knowledge-api/`: FastAPI RAG endpoint for grounded company knowledge.
+- `uis/backoffice/knowledge-assistant/`: Next.js 16 knowledge assistant UI.
+- `data/pipelines/rag.py` and `data/process/rag.py`: RAG retrieval, generation, embedding, and Qdrant setup.
+- `docs/`: approved catalog documentation, company knowledge, and layer guidance.
 - `memory-bank/`: product context, implementation decisions, technology notes, visual design, and project state.
 - `agents/`, `skills/`, `mcps/`, `workflows/`, `data/`, `infra/`, and `shared/`: broader AI engineering scaffolding and future extension areas.
 
@@ -60,12 +65,20 @@ applications and remain exceptions.
 
 ## Remaining gaps
 
-- No root workspace runner, Docker Compose setup, or complete deployment configuration.
+- LangGraph dependency, graph module, compiled nodes, routing, and `POST /agent/query` are not implemented.
+- Agent checkpointing and persistent/queryable run traces are not implemented.
+- Support-agent trace eval tests are not implemented.
+- Docker Compose exists, but complete production deployment and environment hardening remain outstanding.
 - No production identity provider; local authentication depends on a seeded SQLite user.
 - Phase 5 pilot validation is still pending with the Customer Support (outsourced service) team; local metrics use the approved Critical-only 24-hour elapsed-time SLA.
-- AI agents, MCP servers, data pipelines, workflow automation, and knowledge-retrieval capabilities remain scaffolding or future work.
-- The current test coverage is focused on API contracts and shared TypeScript types; comprehensive API persistence and UI workflow tests remain to be added.
+- MCP servers and workflow automation remain largely future work. RAG retrieval and the knowledge UI are implemented, with LangGraph migration as the next AI milestone.
+- Test coverage includes incident API contracts, shared TypeScript types, and RAG pipeline unit tests. Comprehensive API persistence, UI workflow, agent routing, trace, and live-generation tests remain to be added.
 
 ## Overall assessment
 
-The project has moved beyond scaffolding for the approved incident-management scope. The core Phase 2 shared contracts, Phase 3 backend/persistence, and the main Phase 4 back-office workflow are implemented locally; production hardening, broader tests, deployment, and future AI capabilities remain outstanding.
+The project has moved beyond initial scaffolding. Incident management, inventory, reporting, auth, dashboard, public website, Docker orchestration, RAG retrieval/generation, and a knowledge assistant are present. The next high-priority milestone is migrating the existing RAG flow to an explicit, checkpointed, traced LangGraph agent and verifying it through focused evals. Production hardening, broader tests, deployment, and additional AI capabilities remain outstanding.
+
+## Latest validation baseline
+
+- `PYTHONPATH=. uv run pytest tests/pipelines/test_rag.py -q`: 5 RAG tests pass.
+- `uv run pytest tests/pipelines/test_rag.py -q` without an explicit `PYTHONPATH`: fails collection because `pytest.ini` currently sets `pythonpath = services/incident-api`, so it does not expose the root `data` package in that invocation.

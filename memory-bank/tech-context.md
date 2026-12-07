@@ -70,18 +70,31 @@ App Router, React 19, and TypeScript. It is separate from the API-connected
 incident manager. Run `npm run dev`, `npm run typecheck`, `npm run build`, or
 `npm run start` from that package; its server uses port `4173`.
 
-### Intended runtime model
+### Runtime and orchestration model
 
-The repository uses a centralized FastAPI backend under `services/incident-api`, with `app.main:app` as the local entry point. A root workspace runner and production deployment model are still not defined.
+The repository uses Docker Compose for local multi-service orchestration:
 
-### Intended AI and automation model
+- `docker-compose.yml` includes `compose.services.yml` and loads `.env.local`.
+- `compose.services.yml` defines infrastructure and service profiles for knowledge, incident, inventory, telemetry, reporting, dashboard, auth, and website workloads.
+- Backend services run from the repository root through `uvicorn` with mounted source volumes for development.
+- Frontend services use Node-based development containers with named volumes for dependencies and build caches.
 
-The project is designed to support:
+The centralized FastAPI services use separate entrypoints by service. The incident service is under `services/incident-api/app/main.py`; the knowledge service is under `services/knowledge-api/main.py`.
 
-- AI agents in `agents/`
-- reusable agent capabilities in `skills/`
-- external integrations via MCP servers in `mcps/`
-- automation and workflow orchestration in `workflows/`
+### AI, RAG, and agent model
+
+The implemented knowledge slice uses:
+
+- `data/process/rag.py` for collection setup, embedding, and Qdrant access
+- `data/pipelines/rag.py` for `retrieve()`, `generate_answer()`, and `query()`
+- `services/knowledge-api/main.py` for `POST /knowledge/query`
+- Qdrant for vector retrieval
+- an OpenAI-compatible generation API configured through `GENERATION_MODEL`, `GENERATION_API_KEY`, and `GENERATION_BASE_URL`
+- `uis/backoffice/knowledge-assistant` for a Next.js 16 sales knowledge UI
+
+LangGraph is not yet a dependency or implementation in this branch. The active migration plan requires a compiled graph, explicit state and routing, checkpoints, persistent run traces, a `POST /agent/query` endpoint, and trace-based evals. The existing RAG functions must be reused rather than rewritten or collapsed inside the agent graph.
+
+The project is also designed to support future reusable agent capabilities in `skills/`, external integrations in `mcps/`, and workflow orchestration in `workflows/`.
 
 ### Data and evaluation model
 
@@ -94,21 +107,25 @@ The repository anticipates a data pipeline model:
 
 ## Current implementation status
 
-The repository now contains a working incident-management slice, although it is
-not yet a complete company-wide application stack. The following parts remain
-outside the current implementation:
+The repository now contains multiple working slices and local service profiles:
 
-- root `docker-compose.yml`
-- root package manager configuration
-- working AI agent runtime
-
-Implemented for the incident-management scope:
+Implemented capabilities:
 
 - FastAPI incident service under `services/incident-api`
 - SQLite persistence and catalog repair migrations
 - TypeScript React incident manager under `uis/backoffice/incident-manager`
 - Shared TypeScript incident contracts under `packages/shared`
 - API contract tests and frontend typecheck/build scripts
+- RAG retrieval and generation functions with unit coverage
+- Knowledge FastAPI service and Next.js knowledge assistant
+- Docker Compose profiles for knowledge, incident, inventory, telemetry, reporting, dashboard, auth, and website services
+
+Still outside the current implementation:
+
+- compiled LangGraph support agent and agent endpoint
+- persistent agent checkpoints and queryable run traces
+- trace-based support-agent eval suite
+- production identity, deployment hardening, and complete end-to-end test coverage
 
 ### Local commands
 

@@ -2,7 +2,7 @@
 
 ## Escopo
 
-Este documento registra a linguagem visual atual do backoffice de incidentes da Nexova Solutions. Os valores abaixo refletem a implementação em `uis/backoffice/styles.css` e devem ser reutilizados antes de criar novos componentes ou telas.
+Este documento registra a linguagem visual atual das superficies operacionais da Nexova Solutions. Os tokens abaixo sao usados pelo incident manager e pelo knowledge assistant, e devem ser reutilizados antes de criar novos componentes ou telas. O public website e o operations dashboard possuem implementacoes Next.js separadas, mas devem preservar as cores institucionais quando participarem da mesma plataforma.
 
 ## Direcao visual
 
@@ -156,6 +156,23 @@ SLA:
 - Timestamps e IDs usam Space Mono.
 - Toast fica fixado no canto inferior direito, com fundo `--ink`, texto branco e animacao curta de entrada.
 - Estados vazio e carregando usam texto centralizado em `--muted`.
+
+## Knowledge assistant
+
+- Superficie Next.js 16 em `uis/backoffice/knowledge-assistant`.
+- Usa os mesmos tokens canonicos de `--paper`, `--white`, `--ink`, `--muted`, `--green`, `--orange`, `--line` e `--red` do backoffice.
+- Apresenta a experiencia como um painel unico centrado, sem sidebar, para consulta comercial.
+- H1 responsivo entre `28px` e `42px`; texto principal em DM Sans e eyebrow em Space Mono.
+- O formulario usa textarea de `112px` minimo, foco verde e botao primary laranja.
+- Estados carregando e erro ficam fora da superficie de resposta; a resposta final usa divisao superior, heading H2 e texto com quebra de linha preservada.
+- Em telas menores que `600px`, o shell perde o centramento vertical, reduz o padding e o botao ocupa toda a largura.
+
+## Aplicacoes Next.js existentes
+
+- `uis/website` usa Next.js 16 App Router, React 19 e TypeScript para a pagina publica.
+- `uis/backoffice/dashboard` usa a mesma base Next.js para o overview operacional em porta `4173`.
+- `uis/backoffice/knowledge-assistant` usa Next.js 16 App Router, React 19 e TypeScript na porta `3002`.
+- Novas aplicacoes front-end standalone devem seguir Next.js App Router e TypeScript; incident manager e inventory manager continuam como excecoes Vite existentes.
 
 ## Responsividade
 

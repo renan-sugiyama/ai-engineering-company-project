@@ -62,3 +62,20 @@ Nexova has a strong reputation and domain expertise, but it lacks the infrastruc
 ## Business objective
 
 The objective is to give Nexova operational teams a reliable way to manage issues from intake to resolution, with clear ownership, traceability, and visibility over service quality.
+
+## Platform scope
+
+The implementation is expanding from a single incident workflow into a broader internal operations platform:
+
+- incident management for outsourced customer support
+- inventory management for operational stock and assets
+- reporting and telemetry for service and platform visibility
+- authentication and a dashboard aggregator for cross-service operations
+- a public Nexova company website
+- grounded sales knowledge assistance for service lines, pricing, delivery, hiring, and objection handling
+
+The knowledge assistant is built around the approved company knowledge base and must remain grounded. It must not invent fees, guarantees, delivery commitments, discount authority, or payment terms. The current RAG behavior is a prerequisite for the planned LangGraph support-agent migration.
+
+## Strategic AI objective
+
+AI is an operational capability rather than a separate demo. The intended direction is to reuse verified retrieval and generation boundaries, add explicit agent state and routing, and make every agent run traceable and evaluable. Until LangGraph is implemented, the existing knowledge API is a direct retrieve-plus-generation RAG flow.
