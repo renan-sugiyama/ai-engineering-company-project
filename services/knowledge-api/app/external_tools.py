@@ -1,3 +1,8 @@
+"""Deprecated: direct incident HTTP lookup is no longer used by the LangGraph graph.
+
+The MCP server migration keeps this module for backward compatibility and legacy tests only.
+"""
+
 from __future__ import annotations
 
 import os

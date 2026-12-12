@@ -99,7 +99,7 @@ LangGraph and `langgraph-checkpoint-sqlite` are declared in `pyproject.toml` and
 
 Ten deterministic agent evals cover routing, grounding boundaries, checkpoint inspection and reopen persistence, trace retrieval, and the FastAPI contract. A live Docker check returned HTTP 200 from both query routes, but live agent retrieval did not return the objection-handling chunk needed to answer the discount-approval policy; the agent correctly withheld that unsupported fact.
 
-The project is also designed to support future reusable agent capabilities in `skills/`, external integrations in `mcps/`, and workflow orchestration in `workflows/`.
+The project supports reusable agent capabilities in `skills/`, external protocol integrations in `mcps/`, and workflow orchestration in `workflows/`. The company-tools MCP implementation currently exposes incident create/query/status and read-only inventory tools through Streamable HTTP.
 
 ### Data and evaluation model
 
@@ -125,11 +125,15 @@ Implemented capabilities:
 - Knowledge FastAPI service and Next.js knowledge assistant
 - Compiled LangGraph support agent with conditional routing and reuse of the RAG functions
 - SQLite agent checkpoints, queryable traces, and deterministic eval coverage
-- Docker Compose profiles for knowledge, incident, inventory, telemetry, reporting, dashboard, auth, and website services
+- Docker Compose profiles for knowledge, incident, inventory, mcp, keycloak, identity, telemetry, reporting, dashboard, auth, and website services
+- OAuth-protected `mcps/company_tools/` MCP server using FastMCP-compatible Streamable HTTP tooling and MCP Auth
+- Local Keycloak realm `nexova` for OIDC issuer, JWKS, authorization-code/PKCE test setup, and development access tokens
+- LangGraph support-agent incident lookup migrated to `langchain-mcp-adapters`
 
 Still outside the current implementation:
 
 - wiring the knowledge-assistant UI to `/agent/query` if that is the desired product behavior
+- public MCP Playground forwarding and externally recorded Playground evidence
 - durable Docker persistence for the agent SQLite database across container recreation
 - improving and validating live retrieval of the discount-approval policy chunk
 - production identity, deployment hardening, and complete end-to-end test coverage

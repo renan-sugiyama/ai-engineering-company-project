@@ -192,7 +192,8 @@ def assign_incident(
     return row_to_incident(updated)
 
 
-@router.post("/incidents/{incident_id}/status", response_model=IncidentResponse)
+@router.post("/incidents/{incident_id}/status", response_model=IncidentResponse, deprecated=True)
+@router.patch("/api/incidents/{incident_id}/status", response_model=IncidentResponse)
 def change_status(
     incident_id: str,
     payload: StatusChange,
