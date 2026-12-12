@@ -82,7 +82,8 @@ applications and remain exceptions.
 - Docker Compose exists, but complete production deployment and environment hardening remain outstanding.
 - No production identity provider; local authentication depends on a seeded SQLite user.
 - Phase 5 pilot validation is still pending with the Customer Support (outsourced service) team; local metrics use the approved Critical-only 24-hour elapsed-time SLA.
-- MCP servers and workflow automation remain largely future work. RAG retrieval, the knowledge UI, and a separately invokable LangGraph agent are implemented.
+- Public MCP Playground forwarding remains to be performed in an external Codespaces or public-tunnel environment.
+- Workflow automation remains future work. RAG retrieval, the knowledge UI, a separately invokable LangGraph agent, and the OAuth-protected MCP incident/inventory integration are implemented.
 - Test coverage includes incident API contracts, shared TypeScript types, RAG tests, and support-agent route/trace/checkpoint evals. Broader service persistence and UI end-to-end coverage remain outstanding.
 
 ## Overall assessment
@@ -94,4 +95,7 @@ The project has moved beyond initial scaffolding. Incident management, inventory
 - `PYTHONPATH=. uv run pytest tests/pipelines/test_support_agent_evals.py tests/pipelines/test_rag.py -q`: 15 passed.
 - `PYTHONPATH=. uv run pytest tests/pipelines --ignore=tests/pipelines/test_pipeline.py -q`: 37 passed; full pipeline collection is blocked by missing `prefect` in `tests/pipelines/test_pipeline.py`.
 - `uv run python -m compileall -q services/knowledge-api data/pipelines tests/pipelines`, `uv lock --check`, and `git diff --check`: passed.
-- Docker knowledge API rebuilt with its LangGraph dependencies. `/health`, `/knowledge/query`, `/agent/query`, and trace retrieval returned HTTP 200; live pricing/discount retrieval omitted the approval chunk, and the agent withheld that fact.
+- Docker knowledge API rebuilt with LangGraph and MCP adapter dependencies. `/health`, `/knowledge/query`, `/agent/query`, and trace retrieval returned HTTP 200; live pricing/discount retrieval omitted the approval chunk, and the agent withheld that fact.
+- MCP server tests: 7 passed. Incident API contracts: 3 passed. LangGraph support-agent evals: 26 passed.
+- Local Keycloak realm `nexova` issued issuer/audience/scoped JWTs. MCP `/health`, Protected Resource Metadata, unauthenticated `401`, authenticated initialization, tool discovery, inventory read, inventory write rejection, and incident create/query/status flows passed.
+- Live `/agent/query` for incident `a4de668b-b74e-4add-ac42-b864530a9ee4` returned `status: in_progress` through the MCP incident-query tool; the knowledge graph no longer calls the incident API directly.

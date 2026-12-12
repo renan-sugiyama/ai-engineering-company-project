@@ -12,6 +12,20 @@ x-frontend: &frontend
     WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
 
 services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1.5
+    profiles: [keycloak, identity, mcp]
+    command: ["start-dev", "--import-realm", "--http-port=8080", "--hostname=http://localhost:8180"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8180:8080"
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - ./infra/keycloak/nexova-realm.json:/opt/keycloak/data/import/nexova-realm.json:ro
+
   qdrant:
     profiles: [infrastructure, knowledge]
     image: qdrant/qdrant:v1.15.1
@@ -169,6 +183,33 @@ services:
       - .:/workspace
       - incident_data:/data
 
+  company-mcp:
+    <<: *backend
+    profiles: [mcp]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: mcps/company_tools/requirements.txt
+    command: ["python", "-m", "mcps.company_tools.server"]
+    environment:
+      WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
+      PYTHONPATH: /workspace
+      INCIDENT_API_BASE_URL: ${INCIDENT_API_BASE_URL:-http://incident-api:8004}
+      INCIDENT_API_USER: ${INCIDENT_API_USER:-local-user}
+      INVENTORY_API_BASE_URL: ${INVENTORY_API_BASE_URL:-http://inventory-api:8001}
+      INVENTORY_API_USER: ${INVENTORY_API_USER:-local-user}
+      OAUTH_ISSUER: ${OAUTH_ISSUER:-http://localhost:8180/realms/nexova}
+      OAUTH_RESOURCE: ${OAUTH_RESOURCE:-nexova-company-tools}
+      OAUTH_JWKS_URI: ${OAUTH_JWKS_URI:-http://keycloak:8080/realms/nexova/protocol/openid-connect/certs}
+      OAUTH_AUTHORIZATION_ENDPOINT: ${OAUTH_AUTHORIZATION_ENDPOINT:-http://localhost:8180/realms/nexova/protocol/openid-connect/auth}
+      OAUTH_TOKEN_ENDPOINT: ${OAUTH_TOKEN_ENDPOINT:-http://localhost:8180/realms/nexova/protocol/openid-connect/token}
+    ports:
+      - "127.0.0.1:8007:8007"
+    depends_on:
+      keycloak:
+        condition: service_started
+
   incident-manager:
     <<: *frontend
     profiles: [incident]
@@ -241,11 +282,20 @@ services:
       QDRANT_URL: http://qdrant:6333
       INCIDENT_API_BASE_URL: ${INCIDENT_API_BASE_URL:-http://incident-api:8004}
       INCIDENT_API_USER: ${INCIDENT_API_USER:-local-user}
+      MCP_COMPANY_TOOLS_URL: ${MCP_COMPANY_TOOLS_URL:-http://company-mcp:8007/mcp}
+      MCP_COMPANY_TOOLS_TOKEN: ${MCP_COMPANY_TOOLS_TOKEN:-}
+      OAUTH_TOKEN_ENDPOINT: ${OAUTH_TOKEN_ENDPOINT:-http://localhost:8180/realms/nexova/protocol/openid-connect/token}
+      MCP_COMPANY_TOOLS_TOKEN_URL: ${MCP_COMPANY_TOOLS_TOKEN_URL:-http://keycloak:8080/realms/nexova/protocol/openid-connect/token}
+      MCP_COMPANY_TOOLS_USERNAME: ${MCP_COMPANY_TOOLS_USERNAME:-mcp-user}
+      MCP_COMPANY_TOOLS_PASSWORD: ${MCP_COMPANY_TOOLS_PASSWORD:-mcp-password}
+      MCP_COMPANY_TOOLS_CLIENT_ID: ${MCP_COMPANY_TOOLS_CLIENT_ID:-nexova-mcp}
     ports:
       - "127.0.0.1:8006:8006"
     depends_on:
       knowledge-init:
         condition: service_completed_successfully
+      company-mcp:
+        condition: service_started
 
   knowledge-assistant:
     <<: *frontend

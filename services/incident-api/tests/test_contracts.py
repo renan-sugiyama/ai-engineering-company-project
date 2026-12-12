@@ -20,3 +20,14 @@ def test_incident_manager_cors_preflight() -> None:
         )
         assert response.status_code == 200
         assert response.headers["access-control-allow-origin"] == origin
+
+
+def test_canonical_status_lifecycle_route_is_available() -> None:
+    client = TestClient(app)
+    response = client.patch(
+        "/api/incidents/00000000-0000-0000-0000-000000000000/status",
+        headers={"X-Backoffice-User": "local-user"},
+        json={"status": "in_progress", "reason": "Starting work"},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Incident not found"

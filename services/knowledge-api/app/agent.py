@@ -10,7 +10,8 @@ from langgraph.graph.state import CompiledStateGraph
 
 from data.pipelines.rag import DEFAULT_K, DEFAULT_MIN_SCORE, generate_answer, retrieve
 
-from .external_tools import IncidentLookupResult, lookup_incident
+from mcps.company_tools.mcp_client_sync import lookup_incident
+from .external_tools import IncidentLookupResult
 
 logger = logging.getLogger(__name__)
 

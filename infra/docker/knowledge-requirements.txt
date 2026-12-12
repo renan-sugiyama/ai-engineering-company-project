@@ -5,3 +5,5 @@ uvicorn[standard]>=0.30,<1
 openai>=1,<4
 python-dotenv>=1,<2
 qdrant-client==1.15.1
+mcp==1.22.0
+langchain-mcp-adapters==0.2.2

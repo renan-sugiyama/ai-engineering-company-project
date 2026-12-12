@@ -5,7 +5,7 @@ SERVICE ?=
 PROFILE ?=
 BUILD ?= 0
 
-PROFILES := incident inventory knowledge dashboard website auth aggregator telemetry reporting infrastructure
+PROFILES := incident inventory mcp keycloak identity knowledge dashboard website auth aggregator telemetry reporting infrastructure
 SELECT_PROFILE = $(if $(strip $(PROFILE)),--profile '$(PROFILE)',$(if $(strip $(SERVICE)),,--profile '*'))
 SELECT_SERVICE = $(if $(strip $(SERVICE)),'$(SERVICE)')
 BUILD_OPTION = $(if $(filter 1,$(BUILD)),--build)
