@@ -24,9 +24,24 @@ create_app = import_module("main").create_app
 
 def authenticated_agent_client(app, user_id="support-supervisor-1"):
     app.dependency_overrides[auth_module.authenticate_agent_user] = lambda: {
-        "userId": user_id
+        "userId": user_id,
+        "clientAccounts": ["account-a"],
     }
     return TestClient(app)
+
+
+def agent_response(answer):
+    return {
+        "answer": answer,
+        "memory_proposal": None,
+        "pending_decision": None,
+    }
+
+
+class ScopedAgentRunner(AgentRunner):
+    def invoke(self, run_id, question, **kwargs):
+        kwargs.setdefault("client_account", "account-a")
+        return super().invoke(run_id, question, **kwargs)
 
 
 @pytest.fixture(name="agent_runtime")
@@ -36,7 +51,7 @@ def build_agent_runtime(tmp_path):
     with SqliteSaver.from_conn_string(str(checkpoint_path)) as checkpointer:
         checkpointer.setup()
         graph = create_support_agent(checkpointer)
-        yield AgentRunner(graph, trace_store), graph
+        yield ScopedAgentRunner(graph, trace_store), graph
 
 
 def incident_record(incident_id="482"):
@@ -50,10 +65,37 @@ def incident_record(incident_id="482"):
         "responsible_area": "technical_support",
         "status": "in_progress",
         "reporter": "Support team",
-        "client_account": None,
+        "client_account": "account-a",
         "updated_at": "2026-12-07T10:00:00+00:00",
         "sla_target_at": None,
     }
+
+
+def test_incident_formatter_selects_only_requested_fields():
+    answer = agent_module.format_incident_result(
+        incident_record(), "What are the severity and channel?"
+    )
+
+    assert answer.splitlines() == [
+        "Live incident manager result:",
+        "Incident: 482",
+        "Channel: email",
+        "Severity: high",
+    ]
+
+
+def test_incident_formatter_defaults_to_a_compact_summary():
+    answer = agent_module.format_incident_result(
+        incident_record(), "Tell me about incident 482."
+    )
+
+    assert answer.splitlines() == [
+        "Live incident manager result:",
+        "Incident: 482",
+        "Title: Login unavailable",
+        "Status: in_progress",
+        "Severity: high",
+    ]
 
 
 def test_incident_tool_uses_get_auth_and_four_second_timeout(monkeypatch):
@@ -171,7 +213,7 @@ def test_no_context_routes_to_deterministic_answer(agent_runtime):
         patch.object(agent_module, "retrieve", return_value=[]) as retrieve,
         patch.object(
             agent_module,
-            "generate_answer",
+            "generate_agent_response",
             side_effect=AssertionError("generation must not run"),
         ),
     ):
@@ -206,19 +248,20 @@ def test_unrelated_question_skips_rag_and_incident_tool(agent_runtime):
         ),
         patch.object(
             agent_module,
-            "generate_answer",
-            side_effect=AssertionError("unrelated questions must not call generation"),
+            "generate_agent_response",
+            return_value=agent_response("The capital of Portugal is Lisbon."),
         ),
     ):
         result = runner.invoke("no-source-run", "What is the capital of Portugal?")
 
     trace = runner.trace_store.get_run("no-source-run")
-    assert result["answer"] == NO_CONTEXT_ANSWER
-    assert result["status"] == "answered_no_context"
+    assert result["answer"].startswith("The capital of Portugal is Lisbon.")
+    assert "support ticket today" in result["answer"]
+    assert result["status"] == "answered"
     assert trace["events"][0]["state"]["route"] == "none"
     assert [event["node"] for event in trace["events"]] == [
         "receive_question_node",
-        "no_context_answer_node",
+        "generate_answer_node",
         "END",
     ]
 
@@ -236,18 +279,30 @@ def test_incident_question_uses_tool_without_rag(agent_runtime):
             "retrieve",
             side_effect=AssertionError("incident lookup must not call RAG"),
         ),
-        patch.object(agent_module, "lookup_incident", return_value=result_payload),
         patch.object(
             agent_module,
-            "generate_answer",
-            side_effect=AssertionError("live incident answers are deterministic"),
+            "lookup_incident",
+            return_value=result_payload,
         ),
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            side_effect=AssertionError("live incident answers are deterministic"),
+        ) as generate,
     ):
         result = runner.invoke("incident-only-run", "What's the status of ticket 482?")
 
     trace = runner.trace_store.get_run("incident-only-run")
     assert result["status"] == "answered"
-    assert "Status: in_progress" in result["answer"]
+    assert result["answer"].splitlines() == [
+        "Live incident manager result:",
+        "Incident: 482",
+        "Status: in_progress",
+    ]
+    assert "Title:" not in result["answer"]
+    assert "Channel:" not in result["answer"]
+    assert "Severity:" not in result["answer"]
+    generate.assert_not_called()
     assert [event["node"] for event in trace["events"]] == [
         "receive_question_node",
         "lookup_incident_node",
@@ -258,9 +313,58 @@ def test_incident_question_uses_tool_without_rag(agent_runtime):
     assert trace["events"][1]["state"]["incident_result"]["outcome"] == "found"
 
 
-def test_knowledge_question_uses_rag_without_incident_tool(agent_runtime):
+def test_incident_summary_uses_llm_with_only_minimal_verified_fields(agent_runtime):
     runner, _ = agent_runtime
-    chunk = {"source_document": "policy", "text": "Critical incidents use the approved SLA."}
+    result_payload = {
+        "outcome": "found",
+        "incident": incident_record(),
+        "error_kind": None,
+    }
+    summary = "Incident 482 concerns a login problem and is currently in progress."
+    with (
+        patch.object(
+            agent_module,
+            "retrieve",
+            side_effect=AssertionError("incident summaries must not call RAG"),
+        ),
+        patch.object(agent_module, "lookup_incident", return_value=result_payload),
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response(summary),
+        ) as generate,
+    ):
+        result = runner.invoke(
+            "incident-summary-run",
+            "Give me a summary of incident 482.",
+        )
+
+    assert result["answer"] == summary
+    assert result["status"] == "answered"
+    generate.assert_called_once_with(
+        "Give me a summary of incident 482.",
+        [],
+        [],
+        None,
+        can_propose=False,
+        client_account="account-a",
+        incident_summary_data={
+            "id": "482",
+            "title": "Login unavailable",
+            "status": "in_progress",
+            "severity": "high",
+        },
+    )
+
+
+def test_knowledge_question_uses_support_rag_without_incident_tool(agent_runtime):
+    runner, _ = agent_runtime
+    chunk = {
+        "knowledge_domain": "customer_support",
+        "scope": "global",
+        "source_document": "support-policy",
+        "text": "Critical support incidents use the approved SLA.",
+    }
     with (
         patch.object(agent_module, "retrieve", return_value=[chunk]),
         patch.object(
@@ -268,12 +372,16 @@ def test_knowledge_question_uses_rag_without_incident_tool(agent_runtime):
             "lookup_incident",
             side_effect=AssertionError("policy questions must not call incident API"),
         ),
-        patch.object(agent_module, "generate_answer", return_value="Use the approved SLA."),
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response("Use the approved support SLA."),
+        ),
     ):
         result = runner.invoke("rag-only-run", "What is the policy for critical incidents?")
 
     trace = runner.trace_store.get_run("rag-only-run")
-    assert result["answer"] == "Use the approved SLA."
+    assert result["answer"] == "Use the approved support SLA."
     assert [event["node"] for event in trace["events"]] == [
         "receive_question_node",
         "retrieve_context_node",
@@ -285,7 +393,12 @@ def test_knowledge_question_uses_rag_without_incident_tool(agent_runtime):
 
 def test_combined_question_runs_rag_then_incident_and_separates_evidence(agent_runtime):
     runner, _ = agent_runtime
-    chunk = {"source_document": "policy", "text": "Escalate critical incidents immediately."}
+    chunk = {
+        "knowledge_domain": "customer_support",
+        "scope": "global",
+        "source_document": "support-policy",
+        "text": "Escalate critical support incidents immediately.",
+    }
     tool_result = {
         "outcome": "found",
         "incident": incident_record(),
@@ -294,7 +407,11 @@ def test_combined_question_runs_rag_then_incident_and_separates_evidence(agent_r
     with (
         patch.object(agent_module, "retrieve", return_value=[chunk]),
         patch.object(agent_module, "lookup_incident", return_value=tool_result),
-        patch.object(agent_module, "generate_answer", return_value="Escalate critical incidents immediately.") as generate,
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response("Escalate critical support incidents immediately."),
+        ) as generate,
     ):
         result = runner.invoke(
             "combined-run",
@@ -312,9 +429,9 @@ def test_combined_question_runs_rag_then_incident_and_separates_evidence(agent_r
     ]
     assert trace["events"][0]["state"]["route"] == "both"
     assert trace["events"][0]["state"]["sources"] == ["rag", "incident"]
-    assert "policy" in generate.call_args.args[0].lower()
-    assert "Do not state or infer any live incident details" in generate.call_args.args[0]
-    assert "Escalate critical incidents immediately." in result["answer"]
+    assert "ticket 482" in generate.call_args.args[0].lower()
+    assert generate.call_args.args[1] == [chunk]
+    assert "Escalate critical support incidents immediately." in result["answer"]
     assert "Status: in_progress" in result["answer"]
 
 
@@ -330,9 +447,9 @@ def test_combined_route_reports_missing_rag_context_with_live_incident(agent_run
         patch.object(agent_module, "lookup_incident", return_value=tool_result),
         patch.object(
             agent_module,
-            "generate_answer",
+            "generate_agent_response",
             side_effect=AssertionError("empty RAG context must not be generated"),
-        ),
+        ) as generate,
     ):
         result = runner.invoke(
             "combined-empty-context-run",
@@ -341,6 +458,49 @@ def test_combined_route_reports_missing_rag_context_with_live_incident(agent_run
 
     assert NO_CONTEXT_ANSWER in result["answer"]
     assert "Status: in_progress" in result["answer"]
+    generate.assert_not_called()
+
+
+def test_combined_incident_access_denial_is_replaced_by_consistent_fallback(agent_runtime):
+    runner, _ = agent_runtime
+    chunk = {
+        "knowledge_domain": "customer_support",
+        "scope": "global",
+        "source_document": "support-escalation-policy",
+        "text": "Critical support tickets must be escalated immediately.",
+    }
+    tool_result = {
+        "outcome": "found",
+        "incident": incident_record(),
+        "error_kind": None,
+    }
+    with (
+        patch.object(agent_module, "retrieve", return_value=[chunk]),
+        patch.object(agent_module, "lookup_incident", return_value=tool_result),
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response(
+                "I'm unable to retrieve data for incident 482 because I don't have access to the incident management system."
+            ),
+        ) as generate,
+    ):
+        result = runner.invoke(
+            "combined-denial-run",
+            "What is the status of ticket 482 and what is the escalation policy?",
+        )
+
+    assert result["status"] == "answered_fallback"
+    assert NO_CONTEXT_ANSWER in result["answer"]
+    assert "Status: in_progress" in result["answer"]
+    assert "unable to retrieve data" not in result["answer"]
+    assert "don't have access" not in result["answer"]
+    assert generate.call_args.kwargs["policy_only"] is True
+    assert {
+        "guardrail": "incident_response_consistency",
+        "failure_type": "content",
+        "action": "block",
+    } in result["guardrail_events"]
 
 
 @pytest.mark.parametrize(
@@ -364,7 +524,7 @@ def test_incident_failure_returns_honest_fallback_without_rag_or_generation(
         patch.object(agent_module, "lookup_incident", return_value=result_payload),
         patch.object(
             agent_module,
-            "generate_answer",
+            "generate_agent_response",
             side_effect=AssertionError("failed lookup must not reach generation"),
         ),
     ):
@@ -400,26 +560,40 @@ def test_incident_question_without_identifier_asks_for_one(agent_runtime):
 
     assert result["status"] == "answered_fallback"
     assert "provide the incident ID" in result["answer"]
-    lookup.assert_called_once_with("")
+    lookup.assert_not_called()
 
 
 def test_combined_lookup_failure_keeps_rag_answer_and_discloses_missing_live_fact(agent_runtime):
     runner, _ = agent_runtime
     with (
-        patch.object(agent_module, "retrieve", return_value=[{"text": "Escalate critical incidents immediately."}]),
+        patch.object(
+            agent_module,
+            "retrieve",
+            return_value=[
+                {
+                    "knowledge_domain": "customer_support",
+                    "scope": "global",
+                    "text": "Escalate critical support incidents immediately.",
+                }
+            ],
+        ),
         patch.object(
             agent_module,
             "lookup_incident",
             return_value={"outcome": "unavailable", "incident": None, "error_kind": "timeout"},
         ),
-        patch.object(agent_module, "generate_answer", return_value="Escalate critical incidents immediately."),
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response("Escalate critical support incidents immediately."),
+        ),
     ):
         result = runner.invoke(
             "combined-fallback-run",
             "What is the status of ticket 482 and what is our escalation policy?",
         )
 
-    assert "Escalate critical incidents immediately." in result["answer"]
+    assert "Escalate critical support incidents immediately." in result["answer"]
     assert "couldn't confirm the status of incident 482" in result["answer"]
     assert "in_progress" not in result["answer"]
 
@@ -427,21 +601,33 @@ def test_combined_lookup_failure_keeps_rag_answer_and_discloses_missing_live_fac
 def test_retrieved_context_is_passed_unchanged_to_generation(agent_runtime):
     runner, _ = agent_runtime
     chunk = {
-        "source_document": "nexova-pricing-model.en.md",
-        "section": "Executive headhunting",
-        "text": "Standard fee: 22% of the hired role's gross annual salary.",
+        "knowledge_domain": "customer_support",
+        "scope": "global",
+        "source_document": "support-faq",
+        "section": "ticket updates",
+        "text": "Customers can request a ticket status update at any time.",
     }
-    generated_answer = "The standard headhunting fee is 22% of gross annual salary."
+    generated_answer = "You can request a ticket status update at any time."
     with (
         patch.object(agent_module, "retrieve", return_value=[chunk]),
         patch.object(
-            agent_module, "generate_answer", return_value=generated_answer
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response(generated_answer),
         ) as generate,
     ):
-        result = runner.invoke("context-run", "  What is the fee? ")
+        result = runner.invoke("context-run", "  What is the support FAQ for checking an existing ticket? ")
 
     trace = runner.trace_store.get_run("context-run")
-    generate.assert_called_once_with("What is the fee?", [chunk])
+    generate.assert_called_once_with(
+        "What is the support FAQ for checking an existing ticket?",
+        [chunk],
+        [],
+        None,
+        can_propose=False,
+        client_account="account-a",
+        policy_only=False,
+    )
     assert result["answer"] == generated_answer
     assert [event["node"] for event in trace["events"]] == [
         "receive_question_node",
@@ -454,20 +640,23 @@ def test_retrieved_context_is_passed_unchanged_to_generation(agent_runtime):
 
 def test_grounded_policy_trace_contains_source_and_approval_rule(agent_runtime):
     runner, _ = agent_runtime
-    question = "What is Nexova's headhunting fee and when is a discount allowed?"
-    policy_text = (
-        "Standard fee: 22% of the hired role's gross annual salary. "
-        "A discount below 22% must never be offered without Marcos Ib\u00e1\u00f1ez's approval."
-    )
+    question = "What is the support escalation policy for a critical ticket?"
+    policy_text = "Critical support tickets must be escalated to the on-call team immediately."
     chunk = {
-        "source_document": "nexova-objection-handling.en.md",
-        "section": "22% seems expensive compared to other firms",
+        "knowledge_domain": "customer_support",
+        "scope": "global",
+        "source_document": "support-escalation-policy",
+        "section": "critical tickets",
         "text": policy_text,
     }
-    grounded_answer = "The standard fee is 22%; any discount below 22% requires Marcos Ib\u00e1\u00f1ez's approval."
+    grounded_answer = "Escalate critical support tickets to the on-call team immediately."
     with (
         patch.object(agent_module, "retrieve", return_value=[chunk]),
-        patch.object(agent_module, "generate_answer", return_value=grounded_answer),
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response(grounded_answer),
+        ),
     ):
         runner.invoke("grounded-run", question)
 
@@ -475,12 +664,10 @@ def test_grounded_policy_trace_contains_source_and_approval_rule(agent_runtime):
     event_state = trace["events"][1]["state"]
     assert (
         event_state["context"][0]["source_document"]
-        == "nexova-objection-handling.en.md"
+        == "support-escalation-policy"
     )
-    assert "22%" in event_state["context"][0]["text"]
-    assert "Marcos Ib\u00e1\u00f1ez" in event_state["context"][0]["text"]
-    assert "22%" in trace["answer"]
-    assert "Marcos Ib\u00e1\u00f1ez" in trace["answer"]
+    assert "Critical support tickets" in event_state["context"][0]["text"]
+    assert "on-call team" in trace["answer"]
 
 
 def test_graph_compile_failure_has_clear_setup_error():
@@ -495,14 +682,21 @@ def test_graph_compile_failure_has_clear_setup_error():
 
 def test_checkpoints_capture_retrieval_and_final_state(agent_runtime):
     runner, graph = agent_runtime
-    chunk = {"source_document": "pricing", "text": "Standard fee: 22%."}
+    chunk = {
+        "knowledge_domain": "customer_support",
+        "scope": "global",
+        "source_document": "support-faq",
+        "text": "Support tickets can be checked in the customer portal.",
+    }
     with (
         patch.object(agent_module, "retrieve", return_value=[chunk]),
         patch.object(
-            agent_module, "generate_answer", return_value="The standard fee is 22%."
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response("Check support tickets in the customer portal."),
         ),
     ):
-        runner.invoke("checkpoint-run", "What is the fee?")
+        runner.invoke("checkpoint-run", "How do I check my support ticket?")
 
     config = {"configurable": {"thread_id": "checkpoint-run"}}
     final_state = graph.get_state(config)
@@ -519,18 +713,43 @@ def test_sqlite_checkpoint_survives_saver_reopen(tmp_path):
     config = {"configurable": {"thread_id": "persistent-run"}}
     initial_state = {
         "run_id": "persistent-run",
-        "question": "What is the fee?",
+        "question": "How can I check my support ticket?",
+        "actor_id": None,
+        "client_account": "account-a",
+        "conversation_id": None,
+        "is_supervisor": False,
+        "memory_enabled": False,
+        "memories": [],
+        "pending_proposal": None,
+        "memory_proposal": None,
+        "memory_decision": None,
         "context": [],
+        "route": "none",
+        "sources": [],
+        "incident_id": None,
+        "incident_result": None,
         "answer": None,
         "error": None,
         "status": "started",
+        "request_route": "support",
+        "guardrail_events": [],
     }
     with (
         patch.object(
-            agent_module, "retrieve", return_value=[{"text": "Standard fee: 22%."}]
+            agent_module,
+            "retrieve",
+            return_value=[
+                {
+                    "knowledge_domain": "customer_support",
+                    "scope": "global",
+                    "text": "Support tickets can be checked in the customer portal.",
+                }
+            ],
         ),
         patch.object(
-            agent_module, "generate_answer", return_value="The standard fee is 22%."
+            agent_module,
+            "generate_agent_response",
+            return_value=agent_response("Check support tickets in the customer portal."),
         ),
     ):
         with SqliteSaver.from_conn_string(str(checkpoint_path)) as checkpointer:
@@ -545,7 +764,7 @@ def test_sqlite_checkpoint_survives_saver_reopen(tmp_path):
 
     assert restored_state.values["run_id"] == "persistent-run"
     assert restored_state.values["status"] == "answered"
-    assert restored_state.values["answer"] == "The standard fee is 22%."
+    assert restored_state.values["answer"] == "Check support tickets in the customer portal."
 
 
 def test_agent_endpoint_returns_answer_and_queryable_trace(tmp_path):
@@ -561,7 +780,7 @@ def test_agent_endpoint_returns_answer_and_queryable_trace(tmp_path):
     ):
         response = client.post(
             "/agent/query",
-            json={"question": "What is not in the knowledge base?", "conversation_id": "chat-1"},
+            json={"question": "What is the support procedure for an unknown case?", "conversation_id": "chat-1"},
         )
         payload = response.json()
         trace_response = client.get(f"/agent/runs/{payload['run_id']}")
@@ -587,12 +806,16 @@ def test_agent_endpoint_exposes_incident_source_in_queryable_trace(tmp_path):
             "retrieve",
             side_effect=AssertionError("incident-only route must not use RAG"),
         ),
-        patch.object(agent_module, "lookup_incident", return_value=result_payload),
+        patch.object(
+            agent_module,
+            "lookup_incident",
+            return_value=result_payload,
+        ) as lookup,
         patch.object(
             agent_module,
             "generate_agent_response",
             return_value={"answer": "", "memory_proposal": None, "pending_decision": None},
-        ),
+        ) as generate,
         authenticated_agent_client(app) as client,
     ):
         response = client.post(
@@ -605,6 +828,15 @@ def test_agent_endpoint_exposes_incident_source_in_queryable_trace(tmp_path):
     trace = trace_response.json()
     assert response.status_code == 200
     assert payload["status"] == "answered"
+    assert payload["answer"].splitlines() == [
+        "Live incident manager result:",
+        "Incident: 482",
+        "Status: in_progress",
+    ]
+    assert "Title:" not in payload["answer"]
+    assert "Severity:" not in payload["answer"]
+    lookup.assert_called_once_with("482", client_account="account-a")
+    generate.assert_not_called()
     assert trace_response.status_code == 200
     assert [event["node"] for event in trace["events"]] == [
         "receive_question_node",
@@ -645,7 +877,7 @@ def test_agent_endpoint_hides_graph_failure_details(tmp_path):
     ):
         response = client.post(
             "/agent/query",
-            json={"question": "What is the fee?", "conversation_id": "chat-failure"},
+            json={"question": "What is the support procedure for an unknown case?", "conversation_id": "chat-failure"},
         )
 
     assert response.status_code == 503

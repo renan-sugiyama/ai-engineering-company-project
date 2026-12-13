@@ -2,7 +2,7 @@
 
 ## Repository status
 
-The repository is a monorepo for Nexova Solutions with multiple implemented service slices. The active branch is `feature/langgraph-external-tools`. The LangGraph support-agent implementation is present. The worktree also has the untracked root file `langgraph-external-tools.md`; preserve it as user work.
+The repository is a monorepo for Nexova Solutions with multiple implemented service slices. The active branch is `feature/agent-guardrails`. The LangGraph support-agent implementation is present. The worktree also has the untracked root file `langgraph-external-tools.md`; preserve it as user work.
 
 Recent merged work has added multi-service Compose orchestration and the knowledge/RAG slice in addition to incident management.
 
@@ -59,7 +59,10 @@ applications and remain exceptions.
 - Compiled LangGraph support agent that reuses the established RAG retrieval/generation functions.
 - SQLite-backed graph checkpoints and queryable per-run traces, with inspection routes for one or recent runs.
 - Ten deterministic support-agent evals covering routing, retrieved-context handoff, policy grounding, API safety, and checkpoint persistence.
-- The Next.js knowledge assistant UI still calls `POST /knowledge/query`; it does not currently invoke the LangGraph agent.
+- The existing LangGraph agent applies deterministic scope, jailbreak, credential, account-isolation, and output guardrails; blocked/redirected events are logged and counted in SQLite.
+- Authenticated user-to-client scope is resolved from Auth SQLite `client_accounts` and `user_client_accounts` memberships returned in the verified login/session response. `/agent/query` selects a user's sole membership or validates a requested tenant against all memberships; client-scoped RAG memory and MCP results fail closed without a match.
+- `GET /agent/guardrails/summary` exposes aggregate counts only to configured support supervisors. The legacy direct sales-RAG route is also supervisor-restricted.
+- The Next.js knowledge assistant UI still calls `POST /knowledge/query` and has no supervisor-session integration; it is currently blocked until that internal authentication flow is wired.
 
 ## Local validation and run commands
 
@@ -70,12 +73,15 @@ applications and remain exceptions.
 - Public website: from `uis/website`, run `npm install`, `npm run dev`, `npm run typecheck`, `npm run build`, and `npm run start`.
 - Operations dashboard: from `uis/backoffice/dashboard`, run `npm install`, `npm run dev`, `npm run typecheck`, `npm run build`, and `npm run start` (port `4173`).
 - The incident-manager UI expects the API at its local Vite development server and sends `X-Backoffice-User: local-user` by default.
-- Knowledge/RAG/agent tests: `PYTHONPATH=. uv run pytest tests/pipelines/test_support_agent_evals.py tests/pipelines/test_rag.py -q` from the repository root.
+- Knowledge/RAG/agent tests: `PYTHONPATH=. uv run pytest tests/pipelines/test_auth_memberships.py tests/pipelines/test_agent_guardrails.py tests/pipelines/test_support_agent_evals.py tests/pipelines/test_agent_memory.py tests/pipelines/test_rag.py -q` from the repository root.
 - Rebuild the knowledge API image after changing its dependencies with `docker compose --profile knowledge up -d --build knowledge-api`.
 
 ## Remaining gaps
 
 - The full `tests/pipelines` suite cannot collect until the existing `test_pipeline.py` Prefect dependency is installed/declared; all other pipeline tests pass when that module is excluded.
+- The `docs/company-knowledge-base/` corpus currently has no support-domain chunks with explicit global/client scope metadata. External support answers therefore fail closed until approved support documents are ingested and tagged.
+- The Auth API provisions tenant memberships through SQL or the idempotent `scripts/seed_auth_client_membership.py` test seeder; there is not yet a user-management endpoint/UI.
+- The internal sales knowledge UI needs an authenticated supervisor session to use the protected `/knowledge/query` endpoint.
 - The default agent SQLite path is inside the knowledge API container and is not mounted as a Compose volume; container recreation can discard checkpoints and traces. Configure `KNOWLEDGE_AGENT_DB_PATH` to a mounted persistent path for durable container storage.
 - Live retrieval did not return the objection-handling chunk for discount approval in a traced pricing question; the agent withheld the approval authority rather than hallucinating it. Improve and revalidate live retrieval.
 - The knowledge-assistant UI still calls `POST /knowledge/query`; migrating it to `POST /agent/query` remains a separate product decision.
@@ -105,3 +111,4 @@ The project has moved beyond initial scaffolding. Incident management, inventory
 - Added `docs/agent-memory.md` with architecture, policy, poisoning controls, cleanup, and approved/rejected evidence cycles.
 - Focused memory lifecycle and evidence validation: 16 memory tests passed; combined agent/memory regression validation: 40 tests passed.
 - Fixed memory-only future questions so approved entries reach structured answer generation when no RAG context exists. Live Docker verification returned the approved retail payroll-ticket SLA of 24 hours in a later authenticated conversation.
+- Milestone 8 and Auth membership validation: 117 pipeline tests passed with `tests/pipelines/test_pipeline.py` excluded (the known missing-Prefect dependency); Python compile, full-profile Compose config, and `git diff --check` passed. Live Auth/Knowledge checks verified the local user's tenant membership, own-tenant incident lookup, and 403 rejection for a different tenant.

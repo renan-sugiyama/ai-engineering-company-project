@@ -536,7 +536,13 @@ class AgentMemoryStore:
             ),
         )
 
-    def retrieve(self, query: str, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    def retrieve(
+        self,
+        query: str,
+        *,
+        client_account: str | None = None,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
         current_time = now or _utcnow()
         query_tokens = _tokens(query)
         if not query_tokens:
@@ -550,9 +556,10 @@ class AgentMemoryStore:
             scored: list[tuple[int, sqlite3.Row]] = []
             for row in rows:
                 if row["scope"] == "client":
-                    client_tokens = _tokens(row["client_name"] or "")
-                    if not client_tokens or not client_tokens.intersection(query_tokens):
+                    if not client_account or row["client_name"] != client_account:
                         continue
+                elif row["scope"] != "support":
+                    continue
                 overlap = query_tokens.intersection(
                     _tokens(f"{row['memory_key']} {row['content']} {row['client_name'] or ''}")
                 )

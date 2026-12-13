@@ -214,7 +214,7 @@ def test_expired_pending_and_active_memories_are_not_retrieved(tmp_path):
     assert store.list_active(now=after_expiry) == []
 
 
-def test_client_scoped_memory_requires_client_name_in_query(tmp_path):
+def test_client_scoped_memory_requires_trusted_client_account(tmp_path):
     store = AgentMemoryStore(tmp_path / "agent.db")
     proposal = make_proposal(
         content="Finance client wants email confirmation before closing tickets.",
@@ -226,8 +226,17 @@ def test_client_scoped_memory_requires_client_name_in_query(tmp_path):
     propose(store, proposal)
     decide(store, "approve")
 
-    assert store.retrieve("email confirmation before closing tickets", now=NOW) == []
-    assert len(store.retrieve("Finance client email confirmation", now=NOW)) == 1
+    assert store.retrieve("Finance client email confirmation", now=NOW) == []
+    assert store.retrieve(
+        "email confirmation before closing tickets", client_account="Other client", now=NOW
+    ) == []
+    assert len(
+        store.retrieve(
+            "email confirmation before closing tickets",
+            client_account="Finance client",
+            now=NOW,
+        )
+    ) == 1
 
 
 @patch("app.auth.httpx.Client")
@@ -235,14 +244,20 @@ def test_agent_identity_is_verified_by_auth_api(client_factory):
     client = MagicMock()
     client.__enter__.return_value = client
     client.post.return_value.status_code = 200
-    client.post.return_value.json.return_value = {"userId": SUPERVISOR}
+    client.post.return_value.json.return_value = {
+        "userId": SUPERVISOR,
+        "clientAccounts": ["test-client-a"],
+    }
     client_factory.return_value = client
 
     principal = authenticate_agent_user(
         HTTPAuthorizationCredentials(scheme="Bearer", credentials="session-token")
     )
 
-    assert principal == {"userId": SUPERVISOR}
+    assert principal == {
+        "userId": SUPERVISOR,
+        "clientAccounts": ["test-client-a"],
+    }
     client.post.assert_called_once_with(
         "http://127.0.0.1:8003/login",
         headers={"Authorization": "Bearer session-token"},

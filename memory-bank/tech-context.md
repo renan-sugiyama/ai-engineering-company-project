@@ -93,13 +93,17 @@ The implemented knowledge slice uses:
 - an OpenAI-compatible generation API configured through `GENERATION_MODEL`, `GENERATION_API_KEY`, and `GENERATION_BASE_URL`
 - `uis/backoffice/knowledge-assistant` for a Next.js 16 sales knowledge UI
 
-The knowledge API retains `POST /knowledge/query` and adds `POST /agent/query`, `GET /agent/runs`, and `GET /agent/runs/{run_id}`. The compiled LangGraph graph uses explicit minimal state and conditional routing and calls the existing `retrieve()` and `generate_answer()` functions rather than duplicating RAG logic. The knowledge-assistant UI still posts to `/knowledge/query`; it has not yet been migrated to the agent route.
+The knowledge API retains `POST /knowledge/query` and adds `POST /agent/query`, `GET /agent/runs`, `GET /agent/runs/{run_id}`, and supervisor-only `GET /agent/guardrails/summary`. `/agent/query` uses the existing first-line support LangGraph agent, `retrieve()`, and structured `generate_agent_response()` path. The direct sales-RAG endpoint requires a verified support-supervisor session; the existing knowledge-assistant UI does not yet send one and needs internal authentication wiring.
+
+The support agent enforces deterministic input scope and instruction-change guards before retrieval/tools/generation, requires support-domain and explicit scope metadata on RAG chunks, checks client-scoped memory and MCP incident results against the authenticated user's client memberships, and validates final output. The Auth SQLite database owns the `client_accounts` registry and many-to-many `user_client_accounts` table. Login and bearer-session validation return the user's active `clientAccounts`; `/agent/query` automatically selects a sole membership or validates an optional `client_account` selection against those memberships. No request-body or prompt value can grant access. `local-user` is assigned to `nexova-test-client` in both local and Compose Auth databases. Guardrail events (run ID, actor ID, guardrail, category, action, timestamp only) are persisted in the existing SQLite trace database and emitted as structured logs. Blocked prompt/answer text is redacted in traces.
+
+Current `docs/company-knowledge-base/` content is sales/hiring material and lacks `knowledge_domain: customer_support` plus `scope: global|client` tags, so the support agent intentionally excludes it. Add approved, correctly scoped support content before enabling grounded procedure answers.
 
 LangGraph and `langgraph-checkpoint-sqlite` are declared in `pyproject.toml` and `infra/docker/knowledge-requirements.txt`, the dependency file used to build the knowledge API image. LangGraph checkpoints, agent trace/event tables, approved memory entries, pending proposals, and append-only memory decisions share the SQLite database selected by `KNOWLEDGE_AGENT_DB_PATH`. The knowledge Compose profile mounts `/data/agent_runs.db` as the named `knowledge_agent_data` volume and enables the Auth API dependency.
 
 The support-agent memory implementation is an explicit SQLite interface in `services/knowledge-api/app/memory.py`; it does not write to Qdrant or company knowledge collections. `POST /agent/query` requires a verified Auth API bearer session and stable `conversation_id`. Shared memory writes require a verified user ID in `KNOWLEDGE_AGENT_SUPERVISOR_USER_IDS`. Proposals are limited to eligible support procedures, recurring client-company preferences, and repeatable incident patterns. Pending proposals expire after 24 hours, active entries expire 180 days after creation or last retrieval, active memory is capped at 200 entries, and audit history remains append-only. Memory-only future questions route to structured answer generation when retrieved RAG context is empty.
 
-Ten deterministic agent evals cover routing, grounding boundaries, checkpoint inspection and reopen persistence, trace retrieval, and the FastAPI contract. A live Docker check returned HTTP 200 from both query routes, but live agent retrieval did not return the objection-handling chunk needed to answer the discount-approval policy; the agent correctly withheld that unsupported fact.
+Deterministic tests cover Auth membership persistence/login, scope routing, jailbreaks, personal tasks, output validation, external-content isolation, account boundaries, memory side effects, guardrail logging/counters, checkpoints, and API access. Final pipeline validation passed 117 tests excluding the existing Prefect-dependent `test_pipeline.py`; Python compile, full-profile Compose configuration, and whitespace checks passed. Live Auth/Knowledge checks confirmed `local-user` receives `nexova-test-client`, can query its test incident, and is denied a different tenant.
 
 The project supports reusable agent capabilities in `skills/`, external protocol integrations in `mcps/`, and workflow orchestration in `workflows/`. The company-tools MCP implementation currently exposes incident create/query/status and read-only inventory tools through Streamable HTTP.
 
@@ -131,6 +135,8 @@ Implemented capabilities:
 - OAuth-protected `mcps/company_tools/` MCP server using FastMCP-compatible Streamable HTTP tooling and MCP Auth
 - Local Keycloak realm `nexova` for OIDC issuer, JWKS, authorization-code/PKCE test setup, and development access tokens
 - LangGraph support-agent incident lookup migrated to `langchain-mcp-adapters`
+- Nexova support-agent guardrails, server-derived account mapping, external-content/output validation, and supervisor-only guardrail summaries
+- Auth DB-backed client registry and user memberships returned in verified sessions for server-side tenant authorization
 
 Still outside the current implementation:
 

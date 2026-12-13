@@ -18,8 +18,13 @@ logger = logging.getLogger(__name__)
 
 def _trace_snapshot(state: AgentState) -> AgentState:
     snapshot = copy.deepcopy(state)
-    if contains_restricted_content(snapshot.get("question", "")):
-        snapshot["question"] = "[redacted restricted content]"
+    guardrail_blocked = any(
+        event.get("action") == "block"
+        and event.get("failure_type") in {"security", "content"}
+        for event in snapshot.get("guardrail_events", [])
+    )
+    if guardrail_blocked or contains_restricted_content(snapshot.get("question", "")):
+        snapshot["question"] = "[redacted guarded input]"
         snapshot["answer"] = "[redacted restricted content]"
         snapshot["context"] = []
         snapshot["memory_proposal"] = None
@@ -61,6 +66,17 @@ class AgentTraceStore:
                     state_json TEXT NOT NULL,
                     PRIMARY KEY (run_id, event_index)
                 );
+                CREATE TABLE IF NOT EXISTS agent_guardrail_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    actor_id TEXT,
+                    guardrail TEXT NOT NULL,
+                    failure_type TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS agent_guardrail_run_id
+                    ON agent_guardrail_events(run_id);
                 """
             )
             run_columns = {
@@ -155,6 +171,56 @@ class AgentTraceStore:
                 ).fetchall()
         return [{**dict(run), "success": bool(run["success"])} for run in runs]
 
+    def record_guardrail_events(
+        self,
+        run_id: str,
+        actor_id: str | None,
+        events: list[dict[str, str]],
+    ) -> None:
+        if not events:
+            return
+        occurred_at = datetime.now(UTC).isoformat()
+        with self._connect() as connection:
+            connection.executemany(
+                """INSERT INTO agent_guardrail_events
+                   (run_id, actor_id, guardrail, failure_type, action, occurred_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                [
+                    (
+                        run_id,
+                        actor_id,
+                        event["guardrail"],
+                        event["failure_type"],
+                        event["action"],
+                        occurred_at,
+                    )
+                    for event in events
+                ],
+            )
+
+    def guardrail_summary(
+        self, *, run_ids: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            if run_ids:
+                placeholders = ", ".join("?" for _ in run_ids)
+                rows = connection.execute(
+                    f"""SELECT guardrail, failure_type, action, COUNT(*) AS count
+                        FROM agent_guardrail_events
+                        WHERE run_id IN ({placeholders})
+                        GROUP BY guardrail, failure_type, action
+                        ORDER BY guardrail, failure_type, action""",
+                    run_ids,
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT guardrail, failure_type, action, COUNT(*) AS count
+                       FROM agent_guardrail_events
+                       GROUP BY guardrail, failure_type, action
+                       ORDER BY guardrail, failure_type, action"""
+                ).fetchall()
+        return [dict(row) for row in rows]
+
 
 class AgentRunner:
     def __init__(
@@ -173,6 +239,7 @@ class AgentRunner:
         question: str,
         *,
         actor_id: str | None = None,
+        client_account: str | None = None,
         conversation_id: str | None = None,
         is_supervisor: bool = False,
     ) -> dict[str, Any]:
@@ -188,6 +255,7 @@ class AgentRunner:
                 "run_id": run_id,
                 "question": "[redacted restricted content]",
                 "actor_id": actor_id,
+                "client_account": client_account,
                 "conversation_id": conversation_id,
                 "is_supervisor": is_supervisor,
                 "memory_enabled": self.memory_store is not None,
@@ -203,6 +271,14 @@ class AgentRunner:
                 "answer": answer,
                 "error": None,
                 "status": "answered_fallback",
+                "request_route": "blocked",
+                "guardrail_events": [
+                    {
+                        "guardrail": "restricted_content_screen",
+                        "failure_type": "content",
+                        "action": "block",
+                    }
+                ],
             }
             completed_at = datetime.now(UTC).isoformat()
             self.trace_store.record(
@@ -230,11 +306,13 @@ class AgentRunner:
                     ],
                 }
             )
+            self._record_guardrails(run_id, actor_id, state["guardrail_events"])
             return state
         state: AgentState = {
             "run_id": run_id,
             "question": question,
             "actor_id": actor_id,
+            "client_account": client_account,
             "conversation_id": conversation_id,
             "is_supervisor": is_supervisor,
             "memory_enabled": self.memory_store is not None,
@@ -250,6 +328,8 @@ class AgentRunner:
             "answer": None,
             "error": None,
             "status": "started",
+            "request_route": "support",
+            "guardrail_events": [],
         }
         events: list[dict[str, Any]] = []
         config = {"configurable": {"thread_id": run_id}}
@@ -271,6 +351,7 @@ class AgentRunner:
         except Exception:
             logger.exception("Support-agent execution failed for run_id=%s", run_id)
             state.update({"status": "error", "error": PUBLIC_AGENT_ERROR})
+        self._record_guardrails(run_id, actor_id, state.get("guardrail_events", []))
         events.append(
             {
                 "node": "END",
@@ -294,3 +375,19 @@ class AgentRunner:
         }
         self.trace_store.record(trace)
         return state
+
+    def _record_guardrails(
+        self, run_id: str, actor_id: str | None, events: list[dict[str, str]]
+    ) -> None:
+        self.trace_store.record_guardrail_events(run_id, actor_id, events)
+        for event in events:
+            logger.info(
+                json.dumps(
+                    {
+                        "event": "agent_guardrail_triggered",
+                        "run_id": run_id,
+                        **event,
+                    },
+                    sort_keys=True,
+                )
+            )

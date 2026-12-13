@@ -12,7 +12,7 @@ bearer = HTTPBearer(auto_error=False)
 
 def authenticate_agent_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-) -> dict[str, str]:
+) -> dict[str, Any]:
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -54,15 +54,42 @@ def authenticate_agent_user(
         ) from error
 
     user_id = payload.get("userId") if isinstance(payload, dict) else None
-    if not isinstance(user_id, str) or not user_id:
+    client_accounts = payload.get("clientAccounts") if isinstance(payload, dict) else None
+    if (
+        not isinstance(user_id, str)
+        or not user_id
+        or not isinstance(client_accounts, list)
+        or any(not isinstance(account, str) or not account.strip() for account in client_accounts)
+    ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Authentication service returned an invalid response",
         )
-    return {"userId": user_id}
+    return {"userId": user_id, "clientAccounts": sorted(set(client_accounts))}
 
 
-def is_support_supervisor(principal: dict[str, str]) -> bool:
+def resolve_client_account(
+    principal: dict[str, Any], requested_account: str | None = None
+) -> str | None:
+    accounts = principal.get("clientAccounts")
+    if not isinstance(accounts, list) or any(
+        not isinstance(account, str) for account in accounts
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authenticated client memberships are unavailable",
+        )
+    if requested_account is not None:
+        if requested_account not in accounts:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User is not assigned to the requested client account",
+            )
+        return requested_account
+    return accounts[0] if len(accounts) == 1 else None
+
+
+def is_support_supervisor(principal: dict[str, Any]) -> bool:
     configured_ids = os.getenv("KNOWLEDGE_AGENT_SUPERVISOR_USER_IDS", "")
     supervisor_ids = {
         user_id.strip() for user_id in configured_ids.split(",") if user_id.strip()

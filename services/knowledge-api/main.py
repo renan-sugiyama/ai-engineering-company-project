@@ -3,7 +3,7 @@ import os
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi import Depends
@@ -12,7 +12,11 @@ from pydantic import BaseModel, Field
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from app.agent import create_support_agent
-from app.auth import authenticate_agent_user, is_support_supervisor
+from app.auth import (
+    authenticate_agent_user,
+    is_support_supervisor,
+    resolve_client_account,
+)
 from app.memory import AgentMemoryStore
 from app.runtime import AgentRunner, AgentTraceStore
 from data.pipelines.rag import query
@@ -31,6 +35,7 @@ class KnowledgeQueryResponse(BaseModel):
 class AgentQueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     conversation_id: str = Field(min_length=1, max_length=128)
+    client_account: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class AgentQueryResponse(BaseModel):
@@ -87,7 +92,15 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
         return {"status": "ok"}
 
     @application.post("/knowledge/query", response_model=KnowledgeQueryResponse)
-    def knowledge_query(request: KnowledgeQueryRequest) -> KnowledgeQueryResponse:
+    def knowledge_query(
+        request: KnowledgeQueryRequest,
+        principal: dict[str, Any] = Depends(authenticate_agent_user),
+    ) -> KnowledgeQueryResponse:
+        if not is_support_supervisor(principal):
+            raise HTTPException(
+                status_code=403,
+                detail="Internal knowledge access is restricted to support supervisors",
+            )
         question = request.question.strip()
         if not question:
             raise HTTPException(status_code=422, detail="Question must not be blank")
@@ -102,17 +115,19 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
     @application.post("/agent/query", response_model=AgentQueryResponse)
     def agent_query(
         request: AgentQueryRequest,
-        principal: dict[str, str] = Depends(authenticate_agent_user),
+        principal: dict[str, Any] = Depends(authenticate_agent_user),
     ) -> AgentQueryResponse:
         question = request.question.strip()
         if not question:
             raise HTTPException(status_code=422, detail="Question must not be blank")
+        client_account = resolve_client_account(principal, request.client_account)
         run_id = uuid.uuid4().hex
         try:
             result = application.state.agent_runner.invoke(
                 run_id,
                 question,
                 actor_id=principal["userId"],
+                client_account=client_account,
                 conversation_id=request.conversation_id,
                 is_supervisor=is_support_supervisor(principal),
             )
@@ -130,7 +145,7 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
     @application.get("/agent/runs/{run_id}")
     def get_agent_run(
         run_id: str,
-        principal: dict[str, str] = Depends(authenticate_agent_user),
+        principal: dict[str, Any] = Depends(authenticate_agent_user),
     ) -> dict:
         actor_id = None if is_support_supervisor(principal) else principal["userId"]
         result = application.state.agent_runner.trace_store.get_run(
@@ -143,7 +158,7 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
     @application.get("/agent/runs")
     def list_agent_runs(
         limit: int = 50,
-        principal: dict[str, str] = Depends(authenticate_agent_user),
+        principal: dict[str, Any] = Depends(authenticate_agent_user),
     ) -> list[dict]:
         if not 1 <= limit <= 100:
             raise HTTPException(
@@ -153,6 +168,24 @@ def create_app(database_path: str | Path | None = None) -> FastAPI:
         return application.state.agent_runner.trace_store.list_runs(
             limit, actor_id=actor_id
         )
+
+    @application.get("/agent/guardrails/summary")
+    def get_guardrail_summary(
+        run_ids: list[str] | None = None,
+        principal: dict[str, Any] = Depends(authenticate_agent_user),
+    ) -> dict[str, list[dict]]:
+        if not is_support_supervisor(principal):
+            raise HTTPException(status_code=403, detail="Support supervisor access is required")
+        if run_ids is not None and (not run_ids or len(run_ids) > 100):
+            raise HTTPException(
+                status_code=422,
+                detail="Provide between 1 and 100 run IDs when filtering the summary",
+            )
+        return {
+            "counts": application.state.agent_runner.trace_store.guardrail_summary(
+                run_ids=run_ids
+            )
+        }
 
     return application
 
