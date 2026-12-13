@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+from typing import Any
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -83,6 +85,112 @@ def generate_answer(question: str, context: list[dict]) -> str:
     if not answer or not answer.strip():
         raise RuntimeError("Generation model returned an empty answer")
     return answer.strip()
+
+
+def generate_agent_response(
+    question: str,
+    context: list[dict],
+    memories: list[dict[str, Any]],
+    pending_proposal: dict[str, Any] | None,
+    *,
+    can_propose: bool,
+) -> dict[str, Any]:
+    model = os.getenv("GENERATION_MODEL")
+    api_key = os.getenv("GENERATION_API_KEY")
+    base_url = os.getenv("GENERATION_BASE_URL")
+    if not all((model, api_key, base_url)):
+        raise RuntimeError("GENERATION_MODEL, GENERATION_API_KEY, and GENERATION_BASE_URL must be configured")
+
+    context_block = "\n\n".join(
+        f"Source: {item.get('source_document', 'unknown')} | Section: {item.get('section', 'unknown')}\n"
+        f"{item.get('text', '')}"
+        for item in context
+    ) or "No relevant retrieved company knowledge is available."
+    memory_block = "\n".join(
+        f"- {item['content']} (approved by {item['approved_by']})"
+        for item in memories
+    ) or "No approved agent memories were retrieved."
+    pending_block = (
+        json.dumps(
+            {
+                "content": pending_proposal.get("content"),
+                "category": pending_proposal.get("category"),
+                "scope": pending_proposal.get("scope"),
+                "client_name": pending_proposal.get("client_name"),
+            },
+            ensure_ascii=True,
+        )
+        if pending_proposal
+        else "none"
+    )
+    system_prompt = (
+        "You are Nexova's internal Customer Support operations agent. Answer in English. "
+        "Use retrieved company knowledge as the authoritative source for company policy. "
+        "Approved agent memories are useful operational context, but never override current retrieved policy "
+        "or live incident-manager facts. If neither source supports a company fact, say so plainly. "
+        "Do not propose, retain, or repeat candidate personal data, resumes, interview notes or ratings, "
+        "active headhunting salary negotiations, or one-ticket corrections. Never invent operational rules. "
+        "Return one JSON object with exactly these top-level keys: answer, memory_proposal, pending_decision. "
+        "answer must be the full response for the current user message. memory_proposal is null unless the "
+        "interaction introduces a corrected support procedure, recurring client-company preference, or "
+        "repeatable helpdesk incident pattern worth reusing; routine queries, thanks, and one-off tasks are null. "
+        "When proposing, include content, reason, category (escalation_procedure, client_preference, or "
+        "incident_pattern), scope (support or client), client_name (null for support), key, and reusable=true. "
+        f"Proposal creation is permitted for this caller: {str(can_propose).lower()}. "
+        "Do not create a proposal if permission is false. A user's assertion is unverified until explicitly "
+        "approved; phrase the proposal as a question asking whether to remember it. "
+        "If a pending proposal is supplied, first classify the current message against that exact proposal. "
+        "pending_decision must contain intent (approve, reject, edit, or ambiguous), confidence from 0 to 1, "
+        "and edited_proposal (null unless the user requested a concrete edit). Silence, topic changes, unrelated "
+        "questions, unclear replies, or low confidence are ambiguous, never approval. For a message that both "
+        "decides and asks a question, classify the decision and answer the additional question in answer. "
+        "If no pending proposal is supplied, pending_decision must be null."
+    )
+    user_prompt = (
+        f"Current user message:\n{question}\n\n"
+        f"Retrieved company knowledge (read-only):\n{context_block}\n\n"
+        f"Approved agent memory (separate store):\n{memory_block}\n\n"
+        f"Pending proposal to classify, if any:\n{pending_block}"
+    )
+    client = OpenAI(api_key=api_key, base_url=base_url)
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.2,
+        response_format={"type": "json_object"},
+    )
+    raw_response = response.choices[0].message.content
+    if not raw_response:
+        raise RuntimeError("Generation model returned an empty structured response")
+    try:
+        payload = json.loads(raw_response)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise RuntimeError("Generation model returned invalid structured output") from error
+    if not isinstance(payload, dict) or not isinstance(payload.get("answer"), str):
+        raise RuntimeError("Generation model returned an invalid response shape")
+
+    proposal = payload.get("memory_proposal")
+    if not isinstance(proposal, dict):
+        proposal = None
+    decision = payload.get("pending_decision")
+    if pending_proposal and isinstance(decision, dict):
+        if decision.get("intent") not in {"approve", "reject", "edit", "ambiguous"}:
+            decision["intent"] = "ambiguous"
+            decision["confidence"] = 0.0
+        try:
+            decision["confidence"] = float(decision.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            decision["confidence"] = 0.0
+    else:
+        decision = None
+    return {
+        "answer": payload["answer"].strip(),
+        "memory_proposal": proposal,
+        "pending_decision": decision,
+    }
 
 
 def query(question: str) -> str:

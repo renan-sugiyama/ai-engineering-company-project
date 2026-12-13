@@ -95,7 +95,9 @@ The implemented knowledge slice uses:
 
 The knowledge API retains `POST /knowledge/query` and adds `POST /agent/query`, `GET /agent/runs`, and `GET /agent/runs/{run_id}`. The compiled LangGraph graph uses explicit minimal state and conditional routing and calls the existing `retrieve()` and `generate_answer()` functions rather than duplicating RAG logic. The knowledge-assistant UI still posts to `/knowledge/query`; it has not yet been migrated to the agent route.
 
-LangGraph and `langgraph-checkpoint-sqlite` are declared in `pyproject.toml` and `infra/docker/knowledge-requirements.txt`, the dependency file used to build the knowledge API image. LangGraph checkpoints and agent trace/event tables share one SQLite database. `KNOWLEDGE_AGENT_DB_PATH` can override the default `$XDG_DATA_HOME/nexova-knowledge-api/agent_runs.db` (or `$HOME/.local/share/nexova-knowledge-api/agent_runs.db`). The Compose service does not currently mount this path as a persistent volume, so the file survives process restarts but can be lost when its container is removed and recreated.
+LangGraph and `langgraph-checkpoint-sqlite` are declared in `pyproject.toml` and `infra/docker/knowledge-requirements.txt`, the dependency file used to build the knowledge API image. LangGraph checkpoints, agent trace/event tables, approved memory entries, pending proposals, and append-only memory decisions share the SQLite database selected by `KNOWLEDGE_AGENT_DB_PATH`. The knowledge Compose profile mounts `/data/agent_runs.db` as the named `knowledge_agent_data` volume and enables the Auth API dependency.
+
+The support-agent memory implementation is an explicit SQLite interface in `services/knowledge-api/app/memory.py`; it does not write to Qdrant or company knowledge collections. `POST /agent/query` requires a verified Auth API bearer session and stable `conversation_id`. Shared memory writes require a verified user ID in `KNOWLEDGE_AGENT_SUPERVISOR_USER_IDS`. Proposals are limited to eligible support procedures, recurring client-company preferences, and repeatable incident patterns. Pending proposals expire after 24 hours, active entries expire 180 days after creation or last retrieval, active memory is capped at 200 entries, and audit history remains append-only. Memory-only future questions route to structured answer generation when retrieved RAG context is empty.
 
 Ten deterministic agent evals cover routing, grounding boundaries, checkpoint inspection and reopen persistence, trace retrieval, and the FastAPI contract. A live Docker check returned HTTP 200 from both query routes, but live agent retrieval did not return the objection-handling chunk needed to answer the discount-approval policy; the agent correctly withheld that unsupported fact.
 
@@ -134,7 +136,7 @@ Still outside the current implementation:
 
 - wiring the knowledge-assistant UI to `/agent/query` if that is the desired product behavior
 - public MCP Playground forwarding and externally recorded Playground evidence
-- durable Docker persistence for the agent SQLite database across container recreation
+- live Docker validation of approved-memory persistence across knowledge-container recreation
 - improving and validating live retrieval of the discount-approval policy chunk
 - production identity, deployment hardening, and complete end-to-end test coverage
 

@@ -12,6 +12,7 @@ KNOWLEDGE_API_DIR = Path(__file__).resolve().parents[2] / "services" / "knowledg
 sys.path.insert(0, str(KNOWLEDGE_API_DIR))
 
 agent_module = import_module("app.agent")
+auth_module = import_module("app.auth")
 external_tools_module = import_module("app.external_tools")
 NO_CONTEXT_ANSWER = agent_module.NO_CONTEXT_ANSWER
 create_support_agent = agent_module.create_support_agent
@@ -19,6 +20,13 @@ lookup_incident = external_tools_module.lookup_incident
 AgentRunner = import_module("app.runtime").AgentRunner
 AgentTraceStore = import_module("app.runtime").AgentTraceStore
 create_app = import_module("main").create_app
+
+
+def authenticated_agent_client(app, user_id="support-supervisor-1"):
+    app.dependency_overrides[auth_module.authenticate_agent_user] = lambda: {
+        "userId": user_id
+    }
+    return TestClient(app)
 
 
 @pytest.fixture(name="agent_runtime")
@@ -544,10 +552,16 @@ def test_agent_endpoint_returns_answer_and_queryable_trace(tmp_path):
     app = create_app(tmp_path / "api.db")
     with (
         patch.object(agent_module, "retrieve", return_value=[]),
-        TestClient(app) as client,
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            return_value={"answer": NO_CONTEXT_ANSWER, "memory_proposal": None, "pending_decision": None},
+        ),
+        authenticated_agent_client(app) as client,
     ):
         response = client.post(
-            "/agent/query", json={"question": "What is not in the knowledge base?"}
+            "/agent/query",
+            json={"question": "What is not in the knowledge base?", "conversation_id": "chat-1"},
         )
         payload = response.json()
         trace_response = client.get(f"/agent/runs/{payload['run_id']}")
@@ -574,10 +588,16 @@ def test_agent_endpoint_exposes_incident_source_in_queryable_trace(tmp_path):
             side_effect=AssertionError("incident-only route must not use RAG"),
         ),
         patch.object(agent_module, "lookup_incident", return_value=result_payload),
-        TestClient(app) as client,
+        patch.object(
+            agent_module,
+            "generate_agent_response",
+            return_value={"answer": "", "memory_proposal": None, "pending_decision": None},
+        ),
+        authenticated_agent_client(app) as client,
     ):
         response = client.post(
-            "/agent/query", json={"question": "What's the status of ticket 482?"}
+            "/agent/query",
+            json={"question": "What's the status of ticket 482?", "conversation_id": "chat-2"},
         )
         payload = response.json()
         trace_response = client.get(f"/agent/runs/{payload['run_id']}")
@@ -588,12 +608,13 @@ def test_agent_endpoint_exposes_incident_source_in_queryable_trace(tmp_path):
     assert trace_response.status_code == 200
     assert [event["node"] for event in trace["events"]] == [
         "receive_question_node",
+        "load_agent_memory_node",
         "lookup_incident_node",
         "generate_answer_node",
         "END",
     ]
-    assert trace["events"][1]["state"]["incident_result"]["outcome"] == "found"
-    assert trace["events"][1]["state"]["incident_result"]["incident"] == {
+    assert trace["events"][2]["state"]["incident_result"]["outcome"] == "found"
+    assert trace["events"][2]["state"]["incident_result"]["incident"] == {
         "id": "482",
         "status": "in_progress",
     }
@@ -603,8 +624,11 @@ def test_agent_endpoint_exposes_incident_source_in_queryable_trace(tmp_path):
 
 
 def test_agent_endpoint_rejects_blank_question(tmp_path):
-    with TestClient(create_app(tmp_path / "api.db")) as client:
-        response = client.post("/agent/query", json={"question": "   "})
+    with authenticated_agent_client(create_app(tmp_path / "api.db")) as client:
+        response = client.post(
+            "/agent/query",
+            json={"question": "   ", "conversation_id": "chat-3"},
+        )
 
     assert response.status_code == 422
 
@@ -617,9 +641,12 @@ def test_agent_endpoint_hides_graph_failure_details(tmp_path):
             "retrieve",
             side_effect=RuntimeError("private provider detail"),
         ),
-        TestClient(app) as client,
+        authenticated_agent_client(app) as client,
     ):
-        response = client.post("/agent/query", json={"question": "What is the fee?"})
+        response = client.post(
+            "/agent/query",
+            json={"question": "What is the fee?", "conversation_id": "chat-failure"},
+        )
 
     assert response.status_code == 503
     assert "private provider detail" not in response.text
