@@ -38,20 +38,7 @@ def database():
 async def lifespan(_application: FastAPI):
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
     with database() as connection:
-        connection.executescript("""
-            CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY NOT NULL,
-                username TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
-            );
-            CREATE TABLE IF NOT EXISTS sessions (
-                token_hash TEXT PRIMARY KEY NOT NULL,
-                session_id TEXT UNIQUE NOT NULL,
-                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                expires_at INTEGER NOT NULL
-            );
-        """)
+        initialize_auth_schema(connection)
     yield
 
 
@@ -67,18 +54,68 @@ class LoginSession(BaseModel):
     userId: str
     sessionId: str
     expiresAt: str
+    clientAccounts: list[str] = Field(default_factory=list)
     token: str | None = None
+
+
+def initialize_auth_schema(connection: sqlite3.Connection) -> None:
+    connection.executescript("""
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY NOT NULL,
+            username TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY NOT NULL,
+            session_id TEXT UNIQUE NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            expires_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS client_accounts (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+        );
+        CREATE TABLE IF NOT EXISTS user_client_accounts (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            client_account_id TEXT NOT NULL REFERENCES client_accounts(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, client_account_id)
+        );
+        CREATE INDEX IF NOT EXISTS user_client_accounts_by_account
+            ON user_client_accounts(client_account_id, user_id);
+    """)
 
 
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def session_response(user_id: str, session_id: str, expires_at: int, token: str | None = None):
+def session_response(
+    connection: sqlite3.Connection,
+    user_id: str,
+    session_id: str,
+    expires_at: int,
+    token: str | None = None,
+) -> LoginSession:
+    client_accounts = [
+        row["client_account_id"]
+        for row in connection.execute(
+            """SELECT memberships.client_account_id
+               FROM user_client_accounts AS memberships
+               JOIN client_accounts AS accounts
+                 ON accounts.id = memberships.client_account_id
+               WHERE memberships.user_id = ? AND accounts.active = 1
+               ORDER BY memberships.client_account_id""",
+            (user_id,),
+        ).fetchall()
+    ]
     return LoginSession(
         userId=user_id,
         sessionId=session_id,
         expiresAt=datetime.fromtimestamp(expires_at, timezone.utc).isoformat(),
+        clientAccounts=client_accounts,
         token=token,
     )
 
@@ -102,7 +139,12 @@ def login(
             ).fetchone()
             if session is None:
                 raise HTTPException(status_code=401, detail="Invalid or expired session")
-            return session_response(session["user_id"], session["session_id"], session["expires_at"])
+            return session_response(
+                connection,
+                session["user_id"],
+                session["session_id"],
+                session["expires_at"],
+            )
 
         if credentials is None:
             raise HTTPException(status_code=401, detail="Credentials required")
@@ -122,7 +164,7 @@ def login(
             "INSERT INTO sessions (token_hash, session_id, user_id, expires_at) VALUES (?, ?, ?, ?)",
             (token_hash(token), session_id, user["id"], expires_at),
         )
-        return session_response(user["id"], session_id, expires_at, token)
+        return session_response(connection, user["id"], session_id, expires_at, token)
 
 
 @app.post("/logout", status_code=204)

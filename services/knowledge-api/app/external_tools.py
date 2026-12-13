@@ -36,7 +36,9 @@ class IncidentDetailPayload(BaseModel):
 
 
 class IncidentLookupResult(TypedDict):
-    outcome: Literal["found", "not_found", "unavailable", "missing_identifier"]
+    outcome: Literal[
+        "found", "not_found", "unavailable", "missing_identifier", "unauthorized"
+    ]
     incident: dict[str, Any] | None
     error_kind: str | None
 

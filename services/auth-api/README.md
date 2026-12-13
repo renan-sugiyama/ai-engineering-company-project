@@ -60,6 +60,39 @@ After changing a password through SQL, delete that user's sessions as well.
 Sessions expire after eight hours. Only SHA-256 hashes of session tokens are
 stored. Passwords use salted PBKDF2-HMAC-SHA256 with 600,000 iterations.
 
+## Client Memberships
+
+The Auth SQLite database stores client tenants in `client_accounts` and the
+many-to-many user-to-client relationship in `user_client_accounts`. The login
+and bearer-validation responses include the authenticated user's active
+`clientAccounts`. Provision existing users through SQL; never accept a client
+account assignment from an unauthenticated request.
+
+For example, provision a test tenant membership after the Auth API has created
+the schema:
+
+```sql
+BEGIN;
+INSERT OR IGNORE INTO client_accounts (id, name)
+VALUES ('nexova-test-client', 'Nexova Synthetic Test Client');
+INSERT OR IGNORE INTO user_client_accounts (user_id, client_account_id)
+VALUES ('local-user', 'nexova-test-client');
+COMMIT;
+```
+
+For local synthetic test data, run from the repository root:
+
+```sh
+PYTHONPATH=. uv run python scripts/seed_auth_client_membership.py
+```
+
+The default seeds `local-user` into `nexova-test-client` and is idempotent. To
+seed the Compose Auth volume, run:
+
+```sh
+docker compose exec -T auth-api python /workspace/scripts/seed_auth_client_membership.py
+```
+
 ## Dashboard
 
 Run the dashboard from `uis/backoffice/dashboard` with `npm run dev`. It defaults

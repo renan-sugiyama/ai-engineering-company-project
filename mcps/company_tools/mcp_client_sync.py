@@ -53,12 +53,20 @@ def normalize_mcp_result(result: Any) -> dict[str, Any] | None:
     return normalized
 
 
-def lookup_incident(incident_id: str) -> dict[str, Any]:
+def lookup_incident(
+    incident_id: str, *, client_account: str | None = None
+) -> dict[str, Any]:
     if not incident_id.strip():
         return {
             "outcome": "missing_identifier",
             "incident": None,
             "error_kind": "missing_identifier",
+        }
+    if not client_account:
+        return {
+            "outcome": "unauthorized",
+            "incident": None,
+            "error_kind": "missing_client_scope",
         }
 
     async def invoke() -> dict[str, Any]:
@@ -97,6 +105,12 @@ def lookup_incident(incident_id: str) -> dict[str, Any]:
     if isinstance(normalized, dict):
         incident = normalized.get("incident")
         if isinstance(incident, dict):
+            if incident.get("client_account") != client_account:
+                return {
+                    "outcome": "unauthorized",
+                    "incident": None,
+                    "error_kind": "cross_account",
+                }
             return {
                 "outcome": "found",
                 "incident": incident,
