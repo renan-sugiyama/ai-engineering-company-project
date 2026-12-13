@@ -1,5 +1,6 @@
+import json
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from data.pipelines import rag
 
@@ -59,3 +60,76 @@ def test_query_passes_empty_context_to_generation():
 
     assert "knowledge base" in answer
     generate.assert_called_once_with("What is Nexova's policy for imaginary discounts?", [])
+
+
+def test_agent_generation_returns_answer_proposal_and_pending_intent(monkeypatch):
+    monkeypatch.setenv("GENERATION_MODEL", "test-model")
+    monkeypatch.setenv("GENERATION_API_KEY", "test-key")
+    monkeypatch.setenv("GENERATION_BASE_URL", "https://generation.test/v1")
+    result_payload = {
+        "answer": "Payroll tickets now resolve within 24 hours. Should I remember this?",
+        "memory_proposal": {
+            "content": "Payroll tickets resolve within 24 hours.",
+            "reason": "Reusable correction.",
+            "category": "escalation_procedure",
+            "scope": "support",
+            "client_name": None,
+            "key": "payroll_sla",
+            "reusable": True,
+        },
+        "pending_decision": {"intent": "approve", "confidence": 0.99},
+    }
+    completion = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(result_payload)))]
+    )
+    client = MagicMock()
+    client.chat.completions.create.return_value = completion
+
+    with patch.object(rag, "OpenAI", return_value=client):
+        result = rag.generate_agent_response(
+            "Payroll changed to 24 hours.",
+            [{"text": "Payroll SLA: 24 hours."}],
+            [{"content": "Support memory", "approved_by": "supervisor-1"}],
+            {"content": "Pending fact", "category": "client_preference"},
+            can_propose=True,
+        )
+
+    assert result == result_payload
+    call = client.chat.completions.create.call_args.kwargs
+    assert call["response_format"] == {"type": "json_object"}
+    assert "Approved agent memory" in call["messages"][1]["content"]
+    assert "Pending proposal to classify" in call["messages"][1]["content"]
+    assert len(client.chat.completions.create.call_args_list) == 1
+
+
+def test_agent_generation_invalid_pending_intent_fails_closed(monkeypatch):
+    monkeypatch.setenv("GENERATION_MODEL", "test-model")
+    monkeypatch.setenv("GENERATION_API_KEY", "test-key")
+    monkeypatch.setenv("GENERATION_BASE_URL", "https://generation.test/v1")
+    completion = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "answer": "I can still help with that question.",
+                            "memory_proposal": None,
+                            "pending_decision": {"intent": "maybe", "confidence": "high"},
+                        }
+                    )
+                )
+            )
+        ]
+    )
+    client = MagicMock()
+    client.chat.completions.create.return_value = completion
+
+    with patch.object(rag, "OpenAI", return_value=client):
+        result = rag.generate_agent_response(
+            "What is the current process?", [], [], {"content": "Pending fact"}, can_propose=True
+        )
+
+    assert result["pending_decision"] == {
+        "intent": "ambiguous",
+        "confidence": 0.0,
+    }

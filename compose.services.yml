@@ -149,7 +149,7 @@ services:
 
   auth-api:
     <<: *backend
-    profiles: [auth, reporting, dashboard]
+    profiles: [auth, reporting, dashboard, knowledge]
     build:
       context: .
       dockerfile: infra/docker/backend.Dockerfile
@@ -280,6 +280,9 @@ services:
       WATCHFILES_FORCE_POLLING: ${WATCHFILES_FORCE_POLLING:-true}
       PYTHONPATH: /workspace
       QDRANT_URL: http://qdrant:6333
+      AUTH_API_URL: http://auth-api:8003
+      KNOWLEDGE_AGENT_DB_PATH: /data/agent_runs.db
+      KNOWLEDGE_AGENT_SUPERVISOR_USER_IDS: ${KNOWLEDGE_AGENT_SUPERVISOR_USER_IDS:-}
       INCIDENT_API_BASE_URL: ${INCIDENT_API_BASE_URL:-http://incident-api:8004}
       INCIDENT_API_USER: ${INCIDENT_API_USER:-local-user}
       MCP_COMPANY_TOOLS_URL: ${MCP_COMPANY_TOOLS_URL:-http://company-mcp:8007/mcp}
@@ -291,10 +294,15 @@ services:
       MCP_COMPANY_TOOLS_CLIENT_ID: ${MCP_COMPANY_TOOLS_CLIENT_ID:-nexova-mcp}
     ports:
       - "127.0.0.1:8006:8006"
+    volumes:
+      - .:/workspace
+      - knowledge_agent_data:/data
     depends_on:
       knowledge-init:
         condition: service_completed_successfully
       company-mcp:
+        condition: service_started
+      auth-api:
         condition: service_started
 
   knowledge-assistant:
@@ -373,6 +381,7 @@ volumes:
   incident_data:
   inventory_data:
   auth_data:
+  knowledge_agent_data:
   incident_node_modules:
   inventory_node_modules:
   website_node_modules:

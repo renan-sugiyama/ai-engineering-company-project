@@ -99,3 +99,9 @@ The project has moved beyond initial scaffolding. Incident management, inventory
 - MCP server tests: 7 passed. Incident API contracts: 3 passed. LangGraph support-agent evals: 26 passed.
 - Local Keycloak realm `nexova` issued issuer/audience/scoped JWTs. MCP `/health`, Protected Resource Metadata, unauthenticated `401`, authenticated initialization, tool discovery, inventory read, inventory write rejection, and incident create/query/status flows passed.
 - Live `/agent/query` for incident `a4de668b-b74e-4add-ac42-b864530a9ee4` returned `status: in_progress` through the MCP incident-query tool; the knowledge graph no longer calls the incident API directly.
+- Added Nexova support-agent memory as a separate SQLite capability with proposal, approval/rejection, edit, audit, expiry, deduplication, and 200-entry consolidation behavior.
+- Memory writes require verified Auth API identity and a configured support-supervisor allowlist; trace reads are authenticated and scoped to the owning actor or supervisor.
+- Restricted candidate personal data and active headhunting negotiation information are screened/redacted before memory, checkpoint, or trace persistence.
+- Added `docs/agent-memory.md` with architecture, policy, poisoning controls, cleanup, and approved/rejected evidence cycles.
+- Focused memory lifecycle and evidence validation: 16 memory tests passed; combined agent/memory regression validation: 40 tests passed.
+- Fixed memory-only future questions so approved entries reach structured answer generation when no RAG context exists. Live Docker verification returned the approved retail payroll-ticket SLA of 24 hours in a later authenticated conversation.
