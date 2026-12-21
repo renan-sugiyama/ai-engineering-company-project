@@ -72,6 +72,7 @@ services:
       - ./infra/docker/init-database.sh:/workspace/infra/docker/init-database.sh:ro
       - ./services/telemetry-api/migrations:/workspace/services/telemetry-api/migrations:ro
       - ./data/pipelines/reporting_schema.sql:/workspace/data/pipelines/reporting_schema.sql:ro
+      - ./data/pipelines/job_runs_schema.sql:/workspace/data/pipelines/job_runs_schema.sql:ro
     depends_on:
       telemetry-postgres:
         condition: service_healthy
