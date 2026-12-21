@@ -1,0 +1,2 @@
+id,event_type,timestamp,service,tags,level,value,message
+20,support_queue_snapshot_recorded,2026-12-19 23:55:00+00:00,synthetic-dev,"{'queueId': 'technical', 'event_id': 'dev-queue-002', 'openTicketCount': 12, 'activeAgentCount': 5, 'overdueTicketCount': 2, 'oldestOpenAgeSeconds': 54000, 'unassignedTicketCount': 3}",info,,
