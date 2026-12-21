@@ -1,0 +1,2 @@
+sh: line 69: ./scripts/run-nightly-export-local.sh: Permission denied
+bash: scripts/run-nightly-export-local.sh: Operation not permitted

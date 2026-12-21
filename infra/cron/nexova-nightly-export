@@ -1,0 +1,6 @@
+# This checkout is expected to remain at this absolute path on this host.
+# Install this file in the host user's crontab after confirming the local
+# database and credentials are available; never put DSNs in this template.
+PROJECT_ROOT=/Users/renansugiyama/Desktop/conteudo_vscode/4geeks/ai-engineering-company-project
+TZ=UTC
+0 2 * * * mkdir -p "$PROJECT_ROOT/var/log" && cd "$PROJECT_ROOT" && /bin/bash scripts/run-nightly-export-local.sh >> "$PROJECT_ROOT/var/log/nightly-export.log" 2>&1

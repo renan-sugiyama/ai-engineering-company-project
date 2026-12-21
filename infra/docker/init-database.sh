@@ -44,3 +44,4 @@ fi
 
 psql_db -f /workspace/data/pipelines/reporting_schema.sql
 psql_db -c "GRANT reporting_pipeline_writer, reporting_api_reader TO telemetry_owner"
+psql_db -f /workspace/data/pipelines/job_runs_schema.sql

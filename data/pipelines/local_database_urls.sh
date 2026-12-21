@@ -6,7 +6,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   exit 2
 fi
 
-local_pipeline_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+local_source_path="${BASH_SOURCE[0]:-${(%):-%x}}"
+local_pipeline_root="$(cd "$(dirname "$local_source_path")/../.." && pwd)"
 if [ ! -f "$local_pipeline_root/.env.local" ]; then
   echo "Missing .env.local; local telemetry database passwords are required." >&2
   return 1
@@ -32,19 +33,21 @@ def url(username, password):
   quoted_password = quote(password, safe="")
   return f"postgresql://{quoted_username}:{quoted_password}@{host}"
 print("\t".join((
-    url("telemetry_ingest", environment["TELEMETRY_INGEST_PASSWORD"]),
-    url("telemetry_ingest", environment["TELEMETRY_INGEST_PASSWORD"]),
-    url("telemetry_owner", environment["TELEMETRY_OWNER_PASSWORD"]),
+  url("telemetry_ingest", environment["TELEMETRY_INGEST_PASSWORD"]),
+  url("telemetry_ingest", environment["TELEMETRY_INGEST_PASSWORD"]),
+  url("telemetry_owner", environment["TELEMETRY_OWNER_PASSWORD"]),
+  url("telemetry_owner", environment["TELEMETRY_OWNER_PASSWORD"]),
 )))
 ')" || {
   echo "Could not construct local pipeline database URLs." >&2
   return 1
 }
 
-IFS=$'\t' read -r local_telemetry_url local_telemetry_read_url local_reporting_url <<< "$local_database_urls"
+IFS=$'\t' read -r local_telemetry_url local_telemetry_read_url local_reporting_url local_job_runs_url <<< "$local_database_urls"
 : "${TELEMETRY_DATABASE_URL:=$local_telemetry_url}"
 : "${TELEMETRY_READ_DATABASE_URL:=$local_telemetry_read_url}"
 : "${REPORTING_DATABASE_URL:=$local_reporting_url}"
-export TELEMETRY_DATABASE_URL TELEMETRY_READ_DATABASE_URL REPORTING_DATABASE_URL
-unset local_pipeline_root local_compose_config local_database_urls
-unset local_telemetry_url local_telemetry_read_url local_reporting_url
+: "${JOB_RUNS_DATABASE_URL:=$local_job_runs_url}"
+export TELEMETRY_DATABASE_URL TELEMETRY_READ_DATABASE_URL REPORTING_DATABASE_URL JOB_RUNS_DATABASE_URL
+unset local_source_path local_pipeline_root local_compose_config local_database_urls
+unset local_telemetry_url local_telemetry_read_url local_reporting_url local_job_runs_url
