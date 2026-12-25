@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import threading
 import unittest
 from datetime import datetime, timezone
+from time import monotonic, sleep
 from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException, Request
@@ -39,6 +41,126 @@ class ReportingApiTests(unittest.TestCase):
                 authorize_reporting_run=_reporting_operator,
             )
         )
+
+    @patch("services.reporting.app.main.submit_reporting_run.apply_async")
+    def test_run_endpoint_enqueues_and_returns_task_id(self, enqueue: MagicMock) -> None:
+        enqueue.return_value.id = "task-123"
+        response = self.client.post(
+            "/reporting/runs",
+            headers={"X-Backoffice-User": "reporting-operator"},
+            json={},
+        )
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json(), {"task_id": "task-123"})
+        enqueue.assert_called_once()
+
+    @patch("services.reporting.app.main.submit_reporting_run.apply_async")
+    def test_enqueue_response_is_under_200ms_with_slow_worker(self, enqueue: MagicMock) -> None:
+        enqueue.return_value.id = "slow-task"
+        worker_started = threading.Event()
+        worker_finished = threading.Event()
+
+        def delayed_worker():
+            worker_started.set()
+            sleep(0.25)
+            worker_finished.set()
+            return {"run_id": "too-slow"}
+
+        def enqueue_background(*args, **kwargs):
+            threading.Thread(target=delayed_worker, daemon=True).start()
+            return MagicMock(id="slow-task")
+
+        enqueue.side_effect = enqueue_background
+        with patch("services.reporting.app.main.submit_reporting_run.apply_async", enqueue):
+            started = monotonic()
+            response = self.client.post(
+                "/reporting/runs",
+                headers={"X-Backoffice-User": "reporting-operator"},
+                json={},
+            )
+            elapsed = monotonic() - started
+
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(worker_started.wait(timeout=0.1))
+        self.assertLess(elapsed, 0.2)
+        enqueue.assert_called_once()
+        self.assertFalse(worker_finished.is_set())
+
+    @patch("services.reporting.app.main.get_reporting_periods")
+    @patch("services.reporting.app.main.submit_reporting_run.apply_async")
+    def test_run_validates_period_then_enqueues_without_inline_execution(
+        self, enqueue: MagicMock, validate_period: MagicMock
+    ) -> None:
+        enqueue.return_value.id = "task-slow"
+        validate_period.return_value = []
+        response = self.client.post(
+            "/reporting/runs",
+            headers={"X-Backoffice-User": "reporting-operator"},
+            json={
+                "period_start": "2026-10-25T23:00:00Z",
+                "period_end": "2026-11-01T23:00:00Z",
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json(), {"task_id": "task-slow"})
+        validate_period.assert_called_once()
+        enqueue.assert_called_once_with(args=(
+            "2026-10-25T23:00:00+00:00", "2026-11-01T23:00:00+00:00"
+        ))
+
+    def test_run_rejects_invalid_period_before_enqueue(self) -> None:
+        with patch("services.reporting.app.main.submit_reporting_run.apply_async") as enqueue:
+            response = self.client.post(
+                "/reporting/runs",
+                headers={"X-Backoffice-User": "reporting-operator"},
+                json={"period_start": "not-a-date"},
+            )
+        self.assertEqual(response.status_code, 422)
+        enqueue.assert_not_called()
+
+    @patch("services.reporting.app.main.submit_reporting_run.apply_async")
+    def test_run_rejects_unauthorized_user_without_enqueue(self, enqueue: MagicMock) -> None:
+        response = self.client.post(
+            "/reporting/runs", headers={"X-Backoffice-User": "support-user"}, json={}
+        )
+        self.assertEqual(response.status_code, 403)
+        enqueue.assert_not_called()
+
+    @patch("services.reporting.app.main.celery_app.AsyncResult")
+    def test_unknown_task_id_is_pending_and_requires_auth(self, async_result: MagicMock) -> None:
+        async_result.return_value.state = "PENDING"
+        unauthorized = self.client.get("/tasks/unknown-task")
+        response = self.client.get(
+            "/tasks/unknown-task", headers={"X-Backoffice-User": "viewer"}
+        )
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"task_id": "unknown-task", "status": "pending"})
+
+    @patch("services.reporting.app.main.celery_app.AsyncResult")
+    def test_task_status_normalizes_started_retry_failure_and_hides_details(self, async_result: MagicMock) -> None:
+        for celery_state, expected in (("STARTED", "started"), ("RETRY", "pending"), ("FAILURE", "failure")):
+            async_result.return_value.state = celery_state
+            async_result.return_value.result = RuntimeError("private stack detail")
+            response = self.client.get("/tasks/task-x", headers={"X-Backoffice-User": "viewer"})
+            self.assertEqual(response.json()["status"], expected)
+            if celery_state == "FAILURE":
+                self.assertEqual(response.json()["result"], {"message": "Task failed"})
+                self.assertNotIn("private stack detail", response.text)
+
+    @patch("services.reporting.app.main.celery_app.AsyncResult")
+    def test_task_status_returns_success_result(self, async_result: MagicMock) -> None:
+        async_result.return_value.state = "SUCCESS"
+        async_result.return_value.result = {"status": "success", "run_id": "run-1"}
+        response = self.client.get(
+            "/tasks/task-123", headers={"X-Backoffice-User": "viewer"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "task_id": "task-123",
+            "status": "success",
+            "result": {"status": "success", "run_id": "run-1"},
+        })
 
     @patch("services.reporting.app.main.get_latest_run_status")
     def test_status_requires_auth_and_returns_run_metadata(self, get_status) -> None:
@@ -140,15 +262,9 @@ class ReportingApiTests(unittest.TestCase):
         self.assertEqual(response.json()["queues"], [])
         query_kpis.assert_called_once_with(None, None, None)
 
-    @patch("services.reporting.app.main.trigger_support_performance_flow")
-    def test_manual_trigger_requires_operator_and_returns_accepted_run(self, trigger) -> None:
-        trigger.return_value = {
-            "run_id": "run-1",
-            "prefect_flow_run_id": "prefect-run-1",
-            "status": "Scheduled",
-            "period_start": "2026-10-25T23:00:00+00:00",
-            "period_end": "2026-11-01T23:00:00+00:00",
-        }
+    @patch("services.reporting.app.main.submit_reporting_run.apply_async")
+    def test_manual_trigger_requires_operator_and_returns_task_id(self, enqueue) -> None:
+        enqueue.return_value.id = "task-1"
         body = {
             "period_start": "2026-10-25T23:00:00Z",
             "period_end": "2026-11-01T23:00:00Z",
@@ -167,18 +283,16 @@ class ReportingApiTests(unittest.TestCase):
 
         self.assertEqual(forbidden.status_code, 403)
         self.assertEqual(accepted.status_code, 202)
-        self.assertEqual(accepted.json()["run_id"], "run-1")
-        trigger.assert_called_once_with(
-            datetime(2026, 10, 25, 23, tzinfo=UTC),
-            datetime(2026, 11, 1, 23, tzinfo=UTC),
-            trigger_source="manual",
-        )
+        self.assertEqual(accepted.json(), {"task_id": "task-1"})
+        enqueue.assert_called_once_with(args=(
+            "2026-10-25T23:00:00+00:00", "2026-11-01T23:00:00+00:00"
+        ))
 
-    @patch("services.reporting.app.main.trigger_support_performance_flow")
-    def test_trigger_maps_unconfigured_deployment_to_sanitized_503(self, trigger) -> None:
-        from data.pipelines.support_performance import ReportingDeploymentNotConfigured
+    @patch("services.reporting.app.main.submit_reporting_run.apply_async")
+    def test_enqueue_failure_maps_to_sanitized_503(self, enqueue) -> None:
+        from celery.exceptions import CeleryError
 
-        trigger.side_effect = ReportingDeploymentNotConfigured("private deployment details")
+        enqueue.side_effect = CeleryError("private broker details")
         response = self.client.post(
             "/reporting/runs",
             headers={"X-Backoffice-User": "reporting-operator"},
@@ -186,22 +300,6 @@ class ReportingApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("private deployment details", response.text)
-
-    @patch("services.reporting.app.main.trigger_support_performance_flow")
-    def test_active_period_maps_to_conflict_with_run_metadata(self, trigger) -> None:
-        from data.pipelines.support_performance import ReportingPeriodLocked
-
-        trigger.side_effect = ReportingPeriodLocked(
-            "A requested reporting period is already running",
-            {"run_id": "active-run", "period_start": "2026-10-25T23:00:00+00:00"},
-        )
-        response = self.client.post(
-            "/reporting/runs",
-            headers={"X-Backoffice-User": "reporting-operator"},
-        )
-
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()["detail"]["active_run"]["run_id"], "active-run")
 
     @patch("services.reporting.app.main.query_support_performance_kpis")
     def test_unpublished_period_maps_to_404(self, query_kpis) -> None:

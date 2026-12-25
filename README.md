@@ -1,3 +1,7 @@
+# Async reporting jobs (DEV-55)
+
+The Reporting API queues report runs through Redis/Celery; a separate worker submits the existing support-performance flow to local Prefect. For setup, profiles, status polling, retries, and DLQ operations, see [Reporting service documentation](services/reporting/README.md) and the [services guide](services/README.md).
+
 # AI Engineering Company Project — Student Template
 
 [![4Geeks Academy](https://img.shields.io/badge/4Geeks-Academy-blue)](https://4geeksacademy.com)

@@ -1,3 +1,10 @@
+# Async reporting task queue (DEV-55)
+
+- Celery application: `services/celery_app.py`; broker and result backend both use `REDIS_URL` (default local development URL `redis://localhost:6379/0`).
+- Reporting API enqueues small timestamp arguments; independent `reporting-worker` executes the existing Prefect deployment submission. Results expire from Redis after 24 hours.
+- Retry policy: maximum three retries with exponential countdown. Exhausted exceptions are written idempotently to `reporting.celery_task_dlq`.
+- Compose adds Redis (`noeviction`), worker and local Flower (`http://localhost:5555`). Config/test checks passed but no live queue demo has been run. See `.plan/dev-55-async-task-queue.md` for current verification status.
+
 # Technology Stack
 
 ## Current project structure
