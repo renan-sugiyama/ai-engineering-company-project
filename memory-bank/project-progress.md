@@ -1,3 +1,10 @@
+# DEV-55 async reporting queue
+
+- Added Redis-backed Celery producer/worker for Reporting API manual runs, plus authenticated `GET /tasks/{task_id}` status lookup and terminal retry failure persistence in `reporting.celery_task_dlq`.
+- Local Compose profiles `reporting` and `celery` now include Redis, Celery worker, Flower, Prefect server, deployment bootstrap, and a process worker. Deployment: `support_performance_flow/local` in `local-process-pool`; UI is localhost-only at `http://localhost:4200`. Start with `docker compose --profile reporting up -d --build` (or the corresponding Make profile commands). The Prefect worker uses `infra/docker/start-database-api.sh` so flow subprocesses inherit DB URLs; Celery worker must receive both `PREFECT_API_URL` and `PREFECT_SUPPORT_PERFORMANCE_DEPLOYMENT`.
+- Validation: `docker compose --profile reporting config --quiet` passed; Prefect UI and Reporting docs returned HTTP 200. Focused API tests previously passed: `PYTHONPATH=. uv run pytest services/reporting/tests/test_reporting_api.py -q` (13 passed). Authenticated live enqueue returned HTTP 202 in 70.9 ms; Celery task `8282f029-4fa8-49bc-b8b3-6edda1e64b6f` returned success and Prefect run `6daf98cd-a611-435f-a2a4-c7b11d89a370` was independently inspected as `Completed`. Prefect worker logs showed extraction, transformation, publication, and evaluation snapshot subflows completed. The earlier unavailable-deployment test verified retries after 2/4/8 seconds and DLQ attempt 4 with error and timestamp; `max_retries=3` means four total executions, so ticket wording must be reconciled.
+- Still unverified: API-only shutdown while work is queued, Flower task detail visibility (UI reachable only), unknown task/invalid-period/auth edge cases, and an intentionally failing run with Prefect configured. Celery emits a root-user warning. See `.plan/dev-55-async-task-queue.md` for remaining acceptance items and runtime evidence. No credentials were printed or committed.
+
 # Current State of the Project
 
 ## Repository status

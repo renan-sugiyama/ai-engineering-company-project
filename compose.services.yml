@@ -12,6 +12,83 @@ x-frontend: &frontend
     WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
 
 services:
+  redis:
+    image: redis:7-alpine
+    profiles: [reporting, dashboard, celery]
+    command: ["redis-server", "--maxmemory-policy", "noeviction", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - celery_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  prefect-server:
+    image: prefecthq/prefect:3-latest
+    profiles: [reporting, celery]
+    command: ["prefect", "server", "start", "--host", "0.0.0.0"]
+    environment:
+      PREFECT_SERVER_API_HOST: 0.0.0.0
+      PREFECT_SERVER_UI_API_URL: http://localhost:4200/api
+    ports:
+      - "127.0.0.1:4200:4200"
+    volumes:
+      - prefect_data:/root/.prefect
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  prefect-deploy:
+    <<: *backend
+    profiles: [reporting, celery]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: data/pipelines/requirements.txt
+    command: ["sh", "infra/docker/register-prefect-deployment.sh"]
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+      PREFECT_SUPPORT_PERFORMANCE_DEPLOYMENT: support_performance_flow/local
+      TELEMETRY_INGEST_PASSWORD: ${TELEMETRY_INGEST_PASSWORD:-}
+      TELEMETRY_OWNER_PASSWORD: ${TELEMETRY_OWNER_PASSWORD:-}
+      PYTHONPATH: /workspace
+    depends_on:
+      prefect-server:
+        condition: service_healthy
+      database-init:
+        condition: service_completed_successfully
+
+  prefect-worker:
+    <<: *backend
+    profiles: [reporting, celery]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: data/pipelines/requirements.txt
+    entrypoint: ["sh", "infra/docker/start-database-api.sh"]
+    command: ["prefect", "worker", "start", "--pool", "local-process-pool", "--type", "process", "--name", "local-support-performance-worker"]
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+      TELEMETRY_POSTGRES_PASSWORD: ${TELEMETRY_POSTGRES_PASSWORD:-}
+      TELEMETRY_INGEST_PASSWORD: ${TELEMETRY_INGEST_PASSWORD:-}
+      TELEMETRY_OWNER_PASSWORD: ${TELEMETRY_OWNER_PASSWORD:-}
+      PYTHONPATH: /workspace
+      PREFECT_WORKER_QUERY_SECONDS: 5
+    depends_on:
+      prefect-server:
+        condition: service_healthy
+      prefect-deploy:
+        condition: service_completed_successfully
+      database-init:
+        condition: service_completed_successfully
+
   keycloak:
     image: quay.io/keycloak/keycloak:26.1.5
     profiles: [keycloak, identity, mcp]
@@ -41,7 +118,7 @@ services:
       retries: 10
 
   telemetry-postgres:
-    profiles: [infrastructure, telemetry, reporting, dashboard]
+    profiles: [infrastructure, telemetry, reporting, dashboard, celery]
     image: postgres:17
     ports:
       - "127.0.0.1:${TELEMETRY_POSTGRES_PORT:-5433}:5432"
@@ -61,7 +138,7 @@ services:
       retries: 10
 
   database-init:
-    profiles: [telemetry, reporting, dashboard]
+    profiles: [telemetry, reporting, dashboard, celery]
     image: postgres:17
     command: ["sh", "/workspace/infra/docker/init-database.sh"]
     environment:
@@ -150,7 +227,7 @@ services:
 
   auth-api:
     <<: *backend
-    profiles: [auth, reporting, dashboard, knowledge]
+    profiles: [auth, reporting, dashboard, knowledge, celery]
     build:
       context: .
       dockerfile: infra/docker/backend.Dockerfile
@@ -231,7 +308,7 @@ services:
 
   reporting-api:
     <<: *backend
-    profiles: [reporting, dashboard]
+    profiles: [reporting, dashboard, celery]
     build:
       context: .
       dockerfile: infra/docker/backend.Dockerfile
@@ -245,6 +322,9 @@ services:
       TELEMETRY_INGEST_PASSWORD: ${TELEMETRY_INGEST_PASSWORD:-}
       AUTH_API_URL: http://auth-api:8003
       REPORTING_OPERATOR_USER_IDS: ${REPORTING_OPERATOR_USER_IDS:-}
+      REDIS_URL: redis://redis:6379/0
+      PREFECT_API_URL: http://prefect-server:4200/api
+      PREFECT_SUPPORT_PERFORMANCE_DEPLOYMENT: support_performance_flow/local
     ports:
       - "127.0.0.1:8005:8005"
     depends_on:
@@ -252,6 +332,46 @@ services:
         condition: service_completed_successfully
       auth-api:
         condition: service_started
+      redis:
+        condition: service_healthy
+      prefect-server:
+        condition: service_healthy
+
+  reporting-worker:
+    <<: *backend
+    profiles: [reporting, dashboard, celery]
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+      args:
+        REQUIREMENTS: services/reporting/requirements.txt
+    command: ["celery", "-A", "services.celery_app:app", "worker", "--loglevel=INFO"]
+    entrypoint: ["sh", "infra/docker/start-database-api.sh"]
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      TELEMETRY_POSTGRES_PASSWORD: ${TELEMETRY_POSTGRES_PASSWORD:-}
+      TELEMETRY_OWNER_PASSWORD: ${TELEMETRY_OWNER_PASSWORD:-}
+      TELEMETRY_INGEST_PASSWORD: ${TELEMETRY_INGEST_PASSWORD:-}
+      PYTHONPATH: /workspace
+      PREFECT_API_URL: http://prefect-server:4200/api
+      PREFECT_SUPPORT_PERFORMANCE_DEPLOYMENT: support_performance_flow/local
+    depends_on:
+      database-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      prefect-server:
+        condition: service_healthy
+
+  flower:
+    image: mher/flower:2.0
+    profiles: [reporting, dashboard, celery]
+    command: ["celery", "--broker=redis://redis:6379/0", "flower", "--address=0.0.0.0", "--port=5555"]
+    ports:
+      - "127.0.0.1:5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
 
   knowledge-init:
     <<: *backend
@@ -377,6 +497,8 @@ services:
       - telemetry-api
 
 volumes:
+  celery_redis_data:
+  prefect_data:
   qdrant_storage:
   telemetry_postgres_data:
   incident_data:

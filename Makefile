@@ -5,7 +5,7 @@ SERVICE ?=
 PROFILE ?=
 BUILD ?= 0
 
-PROFILES := incident inventory mcp keycloak identity knowledge dashboard website auth aggregator telemetry reporting infrastructure
+PROFILES := incident inventory mcp keycloak identity knowledge dashboard website auth aggregator telemetry reporting infrastructure celery
 SELECT_PROFILE = $(if $(strip $(PROFILE)),--profile '$(PROFILE)',$(if $(strip $(SERVICE)),,--profile '*'))
 SELECT_SERVICE = $(if $(strip $(SERVICE)),'$(SERVICE)')
 BUILD_OPTION = $(if $(filter 1,$(BUILD)),--build)
@@ -25,6 +25,7 @@ help:
 	  'make ps                          Show all service states' \
 	  'make logs [SERVICE=name|PROFILE=name]  Follow logs' \
 	  'Profiles: $(PROFILES)' \
+	  'Reporting profile includes local Prefect server/worker at http://localhost:4200.' \
 	  'Stopping a profile also stops its shared services.'
 
 check-selection:
